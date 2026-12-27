@@ -20,9 +20,9 @@ dsh web
 | `lib/index.js` | 宿主（Node）入口：自动编译/拉起原生采集 helper，起 `127.0.0.1:7891` 本地音频桥（SSE `/stream`、`/status`、`/ctl?source=...`、`/ctl?reload=1`、`/ctl?cue=<id>|stop`、`/video/<id>`），并做 cue 指纹滑动匹配 |
 | `lib/fp.js` | 音频指纹/匹配算法（与 Swift helper 同一套 64 段对数频段；15fps × 32 维去均值单位向量；`bestMatch` 滑动余弦） |
 | `lib/tempo.js` | 实时节拍估计：低频加权谱通量 onset → 60Hz 重采样 → 60..180 BPM 梳状搜索 + 倍频消歧 + 拍点网格扫描相位（每 0.5s 输出 `{bpm, conf, active, energy, nextBeatInMs, at}`） |
-| `lib/client.js` | 浏览器半边：优先连本机音频桥（原生采集），连不上再回退 `getDisplayMedia`，最后是演示频谱；`shell.overlay` 浮层控件 + body 级 canvas + cue 视频淡入层 `#wcds-video` + Stage 5 背景跳舞层 `#wcds-dance`（`event: dance` 换舞段视频、淡入淡出、定值透明度 0.15/0.16 无脉动、专属 cue 让位） |
+| `lib/client.js` | 浏览器半边：优先连本机音频桥（原生采集），连不上再回退 `getDisplayMedia`，最后是演示频谱；`shell.overlay` 浮层控件 + body 级 canvas + cue 视频淡入层 `#wcds-video` + Stage 5/6 背景跳舞层 `#wcds-dance`（`event: dance` 换舞段视频、淡入淡出、定值透明度 0.15/0.16 无脉动、专属 cue 让位；动作单元编排：按歌曲 BPM 分 high/mid/low 档选能量单元、洗牌轮播、镜像、0.82–1.3× 变速；后台定时器兜底，`window.__WCDS__` 可调状态） |
 | `tools/wcds-cue.mjs` | 命令行：`build / list / remove`，用 ffmpeg 解码歌曲 → 建指纹 → 登记到 `~/.dsh/wcds-cues/cues.json` |
-| `tools/wcds-dance.mjs` | 命令行：`add` 登记舞步片段 / `bind --song --dance` 歌曲指纹绑定舞段 / `unbind` / `default` 兜底 / `list` / `remove`（`~/.dsh/wcds-dance/dance.json` + `songs/*.fp.json`） |
+| `tools/wcds-dance.mjs` | 命令行：`add` 登记舞步素材（默认自动 `analyze` 切出动作单元 units）/ `analyze` 单独分析视频 / `bind --song --dance` 歌曲指纹绑定舞段 / `unbind` / `default` 兜底 / `list` / `remove`（`~/.dsh/wcds-dance/dance.json` + `songs/*.fp.json`） |
 | `native/macos/wcds-audio.swift` | 原生采集 helper：Core Audio process tap（系统输出）+ AVAudioEngine（麦克风），输出 64 段频谱 JSON 行 |
 | `native/macos/README.md` | helper 的协议、权限说明、手动测试方法 |
 | `cordis.patch.yml` | bundle 的 patch 层：一行 `insert` 把 `wingchun-dance-skin` 加进插件树 |
@@ -44,11 +44,14 @@ dsh web
 - [x] Stage 3 cue：本地音频指纹 + 滑动匹配 + SSE `event: cue` → 客户端全屏视频淡入（`~/.dsh/wcds-cues/cues.json`，`tools/wcds-cue.mjs` 制作）
 - [x] Stage 4 实时节拍：`tempo.js` 实时 BPM/拍点 → SSE `event: tempo`（拍点脉动已按反馈去掉，避免整页闪烁；事件仍在，供以后使用）
 - [x] Stage 5 歌 → 舞段：同一素材的不同舞步片段 + 歌曲指纹绑定（`wcds-dance.mjs add/bind`）→ 宿主指纹命中发 SSE `event: dance` → 客户端 `#wcds-dance` 淡背景换舞段；未绑定歌兜底轮换（`default` 或默认 `rotate`）、停歌淡出、看门狗收敛（`~/.dsh/wcds-dance/dance.json`，`/dance/<id>` 流式播放）
+- [x] Stage 6 动作单元编排：`wcds-dance.mjs analyze` 抽帧算运动曲线、DP 在动作低谷把一段视频切成 5 个动作单元（带 energy 0–1）；客户端按歌曲 BPM 分 high（≥120）/ mid / low（≤100）档，high 挑 energy≥0.45 的单元、low 挑 energy≤0.6 的单元，洗牌轮播 + 每轮镜像 + 速率 `clamp(bpm/118, 0.82, 1.3)`；换段检查挂 rAF + `timeupdate`，另加 150ms 后台定时器（窗口被遮挡/rAF 被节流也能工作）。实测：148 BPM → high 档 + 1.23× + 镜像；92 BPM → low 档 + 0.82×
 - [ ] Stage 2（原生版 · Windows）：WASAPI loopback helper（本机无法测试，待有 Windows 环境）
 
 ## 已知限制
 
 - 未知歌自动轮换只在两首歌之间有短暂静音间隙时触发；连续串烧想换舞步需要把歌 `bind` 到特定舞段。
+- 单段 15s 素材只能做“剪辑式混剪”：快歌挑热烈的段、慢歌挑安静的段 + 变速/镜像/洗牌；想让激情歌真的跳另一套舞蹈，需要再提供不同风格舞段视频并各自 `add` 成 clip 再 `bind`（或后续做按风格/能量选 clip）。
+- 窗口被遮挡/最小化时 Chromium 会暂停视频帧与 rAF；客户端已用 150ms 后台定时器兜底淡入淡出与换段（实测可见窗口下正常、隐藏窗口下也能换段），但渲染帧率受系统节流限制。
 - 静默时系统 tap 可能不再送帧，宿主看门狗（帧流停 >1.5s）会按“没声音”收掉 `cue`/`dance`。
 - 原生采集目前只在 macOS 14.2+ 可用（Core Audio process tap 是 macOS 14.2 引入的）；Windows 还没写 helper，会回退到 `getDisplayMedia`。
 - 原生 helper 的权限归“启动 dsh 的 App”：终端启动 dsh 就归终端，桌面端启动就归桌面端，首次会弹“录制系统音频 / 麦克风”授权框；在 系统设置→隐私与安全性 里可以改。

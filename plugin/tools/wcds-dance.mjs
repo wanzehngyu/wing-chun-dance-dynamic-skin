@@ -7,7 +7,8 @@
  * 没绑定过的歌：宿主按 dance.json 的 default（某段舞 id，或默认 "rotate"）兜底 —— rotate 时每次换歌自动轮换下一段。
  *
  * 用法（在项目根目录）：
- *   node plugin/tools/wcds-dance.mjs add --video <舞步片段.mp4> [--id <id>] [--title "名字"] [--opacity 0.16]
+ *   node plugin/tools/wcds-dance.mjs add --video <舞步片段.mp4> [--id <id>] [--title "名字"] [--opacity 0.16] [--no-units]
+ *   node plugin/tools/wcds-dance.mjs analyze [--id <舞段id>]   # （重新）把舞段视频切成动作单元 units（add 时默认自动做）
  *   node plugin/tools/wcds-dance.mjs bind --song <歌.mp3> --dance <舞段id> [--id <songId>] [--title "歌名"] [--threshold 0.72]
  *   node plugin/tools/wcds-dance.mjs unbind --song <songId>
  *   node plugin/tools/wcds-dance.mjs list
@@ -78,6 +79,75 @@ function decodeAudio(file) {
   return pcm;
 }
 
+/**
+ * 把舞段视频切成「动作单元」：逐帧灰度差分算运动强度曲线 → DP 在运动低谷处切段（每段 1.8–4.0s）→ 每段一个能量值 0..1。
+ * 客户端按歌曲 BPM 挑动作单元：快歌只挑能量高的单元并略加速，慢歌挑安静的单元并略减速；每轮洗牌/镜像轮播。
+ */
+export function analyzeUnits(videoPath) {
+  const r = spawnSync("ffmpeg", ["-v", "error", "-i", videoPath, "-vf", "fps=24,scale=64:36,format=gray", "-f", "rawvideo", "-"], { maxBuffer: 1024 * 1024 * 512 });
+  if (r.error || r.status !== 0) return null;
+  const buf = r.stdout;
+  const FS = 64 * 36, fps = 24, n = Math.floor(buf.length / FS);
+  if (n < fps * 5) return null; // < 5s 不切
+  const diffs = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    let s = 0;
+    for (let k = 0; k < FS; k++) s += Math.abs(buf[i * FS + k] - buf[(i - 1) * FS + k]);
+    diffs[i] = s / FS;
+  }
+  const sm = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = 0, c = 0;
+    for (let j = Math.max(0, i - 4); j <= Math.min(n - 1, i + 4); j++) { s += diffs[j]; c++; }
+    sm[i] = s / c;
+  }
+  const a = Math.round(1.8 * fps), b = Math.round(4.0 * fps);
+  const dp = new Array(n + 1).fill(Infinity), prev = new Int32Array(n + 1).fill(-1);
+  dp[0] = 0;
+  for (let j = 1; j <= n; j++) {
+    for (let i = Math.max(0, j - b); i <= j - a; i++) {
+      if (!isFinite(dp[i])) continue;
+      const c = dp[i] + (j < n ? sm[Math.min(j, n - 1)] : 0);
+      if (c < dp[j]) { dp[j] = c; prev[j] = i; }
+    }
+  }
+  if (!isFinite(dp[n])) return null;
+  const cuts = [n];
+  let j = n;
+  while (j > 0) { j = prev[j]; if (j < 0) return null; cuts.unshift(j); }
+  const means = [];
+  for (let k = 0; k < cuts.length - 1; k++) {
+    let m = 0;
+    for (let i = cuts[k]; i < cuts[k + 1]; i++) m += diffs[i];
+    means.push(m / Math.max(1, cuts[k + 1] - cuts[k]));
+  }
+  const mn = Math.min(...means), mx = Math.max(...means);
+  const units = [];
+  for (let k = 0; k < cuts.length - 1; k++) {
+    units.push({
+      start: Math.round((cuts[k] / fps) * 100) / 100,
+      end: Math.round((cuts[k + 1] / fps) * 100) / 100,
+      energy: mx > mn ? Math.round(((means[k] - mn) / (mx - mn)) * 100) / 100 : 0.5,
+    });
+  }
+  return units;
+}
+
+function cmdAnalyze(args) {
+  const dir = args.dir ? path.resolve(String(args.dir)) : defaultDanceDir();
+  const m = readManifest(dir);
+  const targets = m.dances.filter((d) => !args.id || d.id === args.id);
+  if (!targets.length) { console.log("没找到舞段" + (args.id ? "：" + args.id : "")); return; }
+  for (const d of targets) {
+    const units = analyzeUnits(path.resolve(dir, d.file));
+    if (!units) { console.log(`- ${d.id}: 分析失败（视频太短/ffmpeg 出错）`); continue; }
+    d.units = units;
+    console.log(`- ${d.id}：切成 ${units.length} 个动作单元 ` + units.map((u, i) => `#${i}[${u.start}-${u.end}s 能量${u.energy}]`).join(" "));
+  }
+  writeManifest(dir, m);
+  console.log("清单已更新：" + manifestPath(dir) + "  → curl 'http://127.0.0.1:7891/ctl?reload=1' 热重载");
+}
+
 function cmdAdd(args) {
   const video = args.video;
   if (!video || video === true) throw new Error("add 需要 --video <舞步片段视频>");
@@ -89,6 +159,13 @@ function cmdAdd(args) {
   const opacity = Number(args.opacity) > 0 ? Number(args.opacity) : 0.16;
   const manifest = readManifest(dir);
   const entry = { id, title, file: videoPath, opacity };
+  if (!args["no-units"]) {
+    const units = analyzeUnits(videoPath);
+    if (units && units.length > 1) {
+      entry.units = units;
+      console.log(`  动作单元：${units.length} 段 ` + units.map((u, i) => `#${i}[${u.start}-${u.end}s 能量${u.energy}]`).join(" "));
+    }
+  }
   const i = manifest.dances.findIndex((c) => c.id === id);
   if (i >= 0) manifest.dances[i] = entry; else manifest.dances.push(entry);
   writeManifest(dir, manifest);
@@ -171,7 +248,8 @@ function cmdList(args) {
   if (!m.dances.length) console.log("（还没有舞段）");
   for (const c of m.dances) {
     const ok = c.file && fs.existsSync(path.resolve(dir, c.file)) ? "视频✓" : "视频✗";
-    console.log(`- 舞段 ${c.id}  《${c.title || c.id}》  opacity=${c.opacity || 0.16}  ${ok}  → ${c.file}`);
+    const un = Array.isArray(c.units) && c.units.length ? `  动作单元=${c.units.length}（能量 ${c.units.map((u) => u.energy).join("/")}）` : "  （未切动作单元）";
+    console.log(`- 舞段 ${c.id}  《${c.title || c.id}》  opacity=${c.opacity || 0.16}  ${ok}${un}  → ${c.file}`);
   }
   if (!m.songs.length) console.log("（还没有绑定歌曲）");
   for (const s of m.songs) {
@@ -201,13 +279,14 @@ if (isMain) {
   const cmd = args._[0] || "help";
   try {
     if (cmd === "add") cmdAdd(args);
+    else if (cmd === "analyze") cmdAnalyze(args);
     else if (cmd === "bind") cmdBind(args);
     else if (cmd === "unbind") cmdUnbind(args);
     else if (cmd === "default") cmdDefault(args);
     else if (cmd === "list") cmdList(args);
     else if (cmd === "remove") cmdRemove(args);
     else {
-      console.log("用法：node plugin/tools/wcds-dance.mjs <add|bind|unbind|default|list|remove> ...（详见文件头注释）");
+      console.log("用法：node plugin/tools/wcds-dance.mjs <add|analyze|bind|unbind|default|list|remove> ...（详见文件头注释）");
     }
   } catch (e) {
     console.error("✗ " + (e && e.message ? e.message : e));

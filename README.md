@@ -42,6 +42,7 @@ wing-chun-dance-dynamic-skin/
 - [x] 2026-12-27：Stage 3 cue —— 本地音频指纹（`lib/fp.js`）+ 滑动余弦匹配（宿主每 1s 匹配一次，连续 2 次 ≥ 阈值命中）+ SSE `event: cue` → 客户端淡入全屏 `<video>`（在 UI 之下、频谱之上）；`plugin/tools/wcds-cue.mjs` 建指纹/登记 cue；`/video/<id>` 支持 Range 流式播放。用合成测试歌 + ffmpeg 测试视频在桌面端端到端验证通过（见 `docs/stage3-screenshot.png`）
 - [x] 2026-12-27：Stage 4 实时节拍估计（`lib/tempo.js`，SSE `event: tempo`，背景跳舞层的拍点脉动在用）—— 原「按 BPM 选段 + 调速」的版本已按需求澄清改为 Stage 5 的「歌 → 舞段」模型
 - [x] 2026-12-27：Stage 5 歌 → 舞段（不同歌跳不同舞步）—— 同一份舞段素材（如「我俩天下第一好」陶俑视频切出的几段舞步）登记进 `~/.dsh/wcds-dance/dance.json`，用 `wcds-dance.mjs bind` 给歌曲建指纹并绑定舞段；宿主用和 Stage 3 同一套指纹匹配识别在放的歌 → SSE `event: dance` `{type:"play", id, url, ...}` → 客户端背景跳舞层 `#wcds-dance`（淡在频谱柱后面、`opacity≈0.32` + 拍点脉动）换视频源；没绑定的歌按 `default`（默认 `rotate`）每次换歌轮换下一段舞；停歌 4–5s 淡出暂停；帧流停滞 1.5s 由看门狗兜底收掉。合成 3 首测试歌 + 2 段测试舞步端到端验证通过（见 `docs/stage5-screenshot.png`）
+- [x] 2026-12-27：Stage 6 打磨：动作单元编排（不再把视频切成 3 条独立舞段）—— `wcds-dance.mjs analyze` 用 ffmpeg 抽帧算运动曲线、动态规划在动作低谷切出 5 个「动作单元」（每段 1.8–4.0s，带 energy 0–1），整段视频登记为 1 条 clip `women-dance`（`dance.json` 里带 `units`）；客户端按当前歌曲 BPM 分 high（≥120）/ mid / low（≤100）三档，high 档只挑 energy ≥0.45 的单元、low 档只挑 energy ≤0.6 的单元，洗牌轮播 + 每轮左右镜像 + 播放速率 0.82–1.3×（按 BPM）；换段检查同时挂在 rAF 与 `timeupdate` 上，并加 150ms 后台定时器（窗口被遮挡/rAF 被节流时仍能淡入淡出与换段）。实测 148 BPM → high 档单元 + 1.23× + 镜像；92 BPM → low 档单元 + 0.82×；见 `docs/stage6-high.png` / `docs/stage6-low.png`
 - [ ] Stage 2 原生版（Windows）—— WASAPI loopback helper（本机是 Apple Silicon Mac mini，没法本地测；等有 Windows 机器再写/验）
 
 ![Stage 1 截图](docs/stage1-screenshot.png)
@@ -67,6 +68,14 @@ wing-chun-dance-dynamic-skin/
 ![Stage 5 真实舞步背景截图](docs/stage5-dance-real.png)
 
 > 截图 6（真实「我俩天下第一好」舞步素材，桌面端）：原视频（1280×720、15s）切成 3 段舞步登记为 `dance-1/2/3`（`opacity 0.15`），播放任意歌时淡在 DeepSeek 界面后面、频谱柱在它上面；文字清晰可读；透明度稳定 0.15（不做拍点脉动，实测 3s 内 10 次采样均为 0.150）。
+
+![Stage 6 快歌档截图](docs/stage6-high.png)
+
+> 截图 7（Stage 6 编排：148 BPM 快歌 → high 档）：只播动作单元里运动量大的段（unit `[11.75,15]` energy 1.0，最热闹的击掌段），播放速率 1.23×、水平镜像；背景透明度稳定 0.16，文字清晰。
+
+![Stage 6 慢歌档截图](docs/stage6-low.png)
+
+> 截图 8（Stage 6 编排：92 BPM 慢歌 → low 档）：只播安静的段（unit `[2.92,5.96]` energy 0），播放速率 0.82×。
 
 ## Stage 3：歌 → 跳舞视频 cue
 
@@ -113,6 +122,25 @@ curl "http://127.0.0.1:7891/ctl?reload=1"    # 热重载（不用重启 App）
 - 客户端：收到 `dance play` → 换 `#wcds-dance` 的 `src` 并播放，`dance stop` → 淡出并暂停；`/status` 同步（刷新页面不丢）；拍点脉动仍用 `event: tempo`。
 - 实测（合成 3 首歌 + 2 段测试舞步）：绑定歌 song-a 播放 3–4s 指纹命中（score 0.94–0.97）→ 背景切到舞步 A（CDP: `paused:false`、`opacity≈0.28`）；停歌 4s 清空并淡出（`opacity 0`、`paused:true`）；未绑定歌 song-b → 兜底轮换到舞步 B（不与上一段重复）；再换未绑定歌 song-u → 轮换回舞步 A。
 - 当前限制：「未知歌换歌轮换」要两首歌之间有短暂安静（静音间隙）才会触发；连续无缝串烧（中间一直有声音）时不会识别换歌，会一直放同一段兜底舞，除非把歌 `bind` 进来。
+
+## Stage 6：动作单元编排（单段素材也能跟着歌换动作）
+
+Stage 5 最初把 15s 的「我俩天下第一好」视频切成 `step-1/2/3.mp4` 三段独立舞步（`dance-1/2/3`），问题：每条只有 3–7s，且必须手工切。现在改为：
+
+```bash
+# 分析一段视频，在运动低谷处切出动作单元（打印每段 start/end/energy）
+node plugin/tools/wcds-dance.mjs analyze --video "~/.dsh/wcds-dance/clips/source-full.mp4"
+
+# add 时默认自动分析并把 units 写进 dance.json（--units 可指定已有分析结果）
+node plugin/tools/wcds-dance.mjs add --video "~/.dsh/wcds-dance/clips/source-full.mp4" --id women-dance --title "我俩天下第一好" --opacity 0.15
+node plugin/tools/wcds-dance.mjs list    # 会显示每个舞段的动作单元数量与能量
+```
+
+- 分析：ffmpeg 抽 24fps 64×36 灰度帧 → 相邻帧绝对差均值 = 运动曲线 → 动态规划在低谷切分（每段 1.8–4.0s，能量归一化到 0–1）。当前素材得到 5 段：`#0 [0,2.92] 0.57`、`#1 [2.92,5.96] 0`、`#2 [5.96,9.96] 0.78`、`#3 [9.96,11.75] 0`、`#4 [11.75,15] 1.0`。
+- 客户端编排（`plugin/lib/client.js`）：按当前歌曲 BPM（`event: tempo`，`conf≥0.45` 才采信）分档 —— `high`（≥120）、`mid`、`low`（≤100）；`high` 只从 energy≥0.45 的单元里选、`low` 只从 energy≤0.6 里选、`mid` 全部；每档洗牌成牌堆轮播（不连续同一段），每轮左右镜像翻转（`scaleX(-1)`），播放速率 `clamp(bpm/118, 0.82, 1.3)`。歌曲换档时立即丢弃旧牌堆重新洗牌。没有 `units` 的老素材自动退回整段循环。
+- 健壮性：换段边界检查 `seqTick()` 同时由 rAF 和视频 `timeupdate` 触发，透明度渐变/拉起播放/换段另有一个 150ms 后台定时器兜底（窗口被遮挡、rAF 被节流时仍能工作）。
+- 限制（诚实说明）：一段 15s 素材只能做「剪辑式混剪」——同一套动作里，快歌挑热烈的段、慢歌挑安静的段，配合变速/镜像/洗牌拉长不重复感；**想让激情歌真的跳另一套舞蹈**需要更多素材：再提供 1–2 段不同风格的舞蹈视频各自 `add` 成单独 clip，再按歌 `bind`（或后续做「按 v 风格/能量选 clip」，需要素材和生成工具确认）。
+- 调试：页面暴露 `window.__WCDS__`（客户端状态，含 `danceSeq`），可看 `tier / queue / unit / rate / pass`。
 
 ## Stage 4：实时节拍估计（tempo.js，背景跳舞层的拍点脉动用）
 

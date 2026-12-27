@@ -359,11 +359,15 @@ export function apply(ctx) {
           if (!file || !fs.existsSync(file)) continue;
           const id = String(c.id || path.basename(file));
           let v = 0; try { v = Math.floor(fs.statSync(file).mtimeMs); } catch {}
+          const units = Array.isArray(c.units) ? c.units
+            .filter((u) => u && Number(u.end) > Number(u.start))
+            .map((u) => ({ start: Number(u.start), end: Number(u.end), energy: Number(u.energy) || 0 })) : [];
           list.push({
             id,
             title: c.title || id,
             opacity: Number(c.opacity) > 0 ? Number(c.opacity) : 0.16,
             file,
+            units,
             url: "http://127.0.0.1:" + state.port + "/dance/" + encodeURIComponent(id) + "?v=" + v,
           });
         } catch (e) { log("dance 加载失败", c && c.id, e && e.message); }
@@ -391,7 +395,7 @@ export function apply(ctx) {
       }
       danceSongs = songsList;
       danceDefault = typeof manifest.default === "string" && manifest.default ? manifest.default : "rotate";
-      state.dances = dances.map((d) => ({ id: d.id, title: d.title, opacity: d.opacity, url: d.url }));
+      state.dances = dances.map((d) => ({ id: d.id, title: d.title, opacity: d.opacity, url: d.url, units: d.units }));
       state.danceSongs = danceSongs.map((s) => ({ id: s.id, title: s.title, dance: s.dance, threshold: s.threshold }));
       danceSongRuntime.clear();
       activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false;
@@ -413,7 +417,7 @@ export function apply(ctx) {
     }
     function dancePlayPayload(d) {
       return {
-        type: "play", id: d.dance, title: d.title, url: d.url, opacity: d.opacity,
+        type: "play", id: d.dance, title: d.title, url: d.url, opacity: d.opacity, units: d.units || [],
         songId: d.songId, songTitle: d.songTitle, fallback: !!d.fallback, since: d.since,
       };
     }
@@ -422,7 +426,7 @@ export function apply(ctx) {
       if (!clip) { clearDance("no-clip"); return; }
       if (danceActive && danceActive.dance === clip.id && danceActive.songId === (meta.songId || null)) return;
       danceActive = {
-        dance: clip.id, title: clip.title, url: clip.url, opacity: clip.opacity,
+        dance: clip.id, title: clip.title, url: clip.url, opacity: clip.opacity, units: clip.units || [],
         songId: meta.songId || null, songTitle: meta.title || "", fallback: !!meta.fallback, since: Date.now(),
       };
       state.danceActive = danceActive;
