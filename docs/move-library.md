@@ -213,6 +213,7 @@
 | --- | --- | --- | --- |
 | A `duo-hiphop`（已有） | 10s | bounce → rock → arm wave → 指天 → 侧弓步 → 击掌 → 转身 | 律动 + 基础站姿 |
 | **B** | 15s | Running Man → Cabbage Patch → Roger Rabbit → Kick Ball Change → Happy Feet → Smurf | Old School 脚步经典 |
+| ~~B~~ ✅ 已生成 `duo-hiphop-b`（10s，即梦 Seedance 1.0 Fast，5 units） | 10s | Running Man → Cabbage Patch → Roger Rabbit → Kick Ball Change → Happy Feet（原计划 6 个动作含 Smurf，10s 版略去） | Old School 脚步经典 |
 | **C** | 15s | Harlem Shake → Dougie → Floss → Milly Rock → Stanky Legg → Nae Nae | New School 爆款编舞 |
 | **D** | 15s | Robot/Robocop → Pop（爆点）→ Ticking → Tutting 几何手势 → Arm Wave → Lock 定格 | Popping/Locking 机械卡点（最“激情”） |
 | E（可选） | 15s | C-Walk → 6-step → CC step → Baby Freeze → Knee Spin → 起身转身 | 下地 / 旋转 炸场 |
@@ -223,6 +224,7 @@
 | --- | --- | --- | --- |
 | A `duo-ballet`（已有） | 10s | plié 行礼 → port de bras → relevé 旋转 → arabesque → 双臂高举 | 姿态 + 基础 |
 | **B** | 15s | demi-plié → battement tendu（前/旁/后）→ battement jeté → rond de jambe → développé → grand battement | 把杆单腿全套 |
+| ~~B~~ ✅ 已生成 `duo-ballet-b`（10s，即梦 Seedance 1.0 Fast，5 units） | 10s | demi-plié → tendu → jeté → rond de jambe → développé → grand battement | 把杆单腿全套 |
 | **C** | 15s | chassé → glissade → pas de bourrée → échappé → changement de pieds → sissonne | 流动连接 + 小跳 |
 | **D** | 15s | pirouette → chaînés → piqué arabesque → attitude → fouetté → grand jeté | 旋转 + 大跳（高潮） |
 | E（可选） | 15s | cambré → penché → pas de chat → assemblé → port de bras 五位手 → révérence | 表演性 / 谢幕 |
