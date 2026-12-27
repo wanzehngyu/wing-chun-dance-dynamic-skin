@@ -217,6 +217,7 @@
 | **C** | 15s | Harlem Shake → Dougie → Floss → Milly Rock → Stanky Legg → Nae Nae | New School 爆款编舞 |
 | ~~C~~ ✅ 已生成 `duo-hiphop-c`（10s，豆包 Seedance 2.0，5 units） | 10s | Harlem Shake → Dougie → Floss → Milly Rock（10s 版 4 个动作） | New School 爆款编舞 |
 | **D** | 15s | Robot/Robocop → Pop（爆点）→ Ticking → Tutting 几何手势 → Arm Wave → Lock 定格 | Popping/Locking 机械卡点（最“激情”） |
+| ~~D~~ ✅ 已生成 `duo-hiphop-d`（10s，豆包 Seedance 2.0，5 units） | 10s | Robot 机械人 → Pop 爆点 → Tutting 埃及手 → Lock 锁定（10s 版 4 动作） | Popping/Locking 机械卡点（最“激情”） |
 | E（可选） | 15s | C-Walk → 6-step → CC step → Baby Freeze → Knee Spin → 起身转身 | 下地 / 旋转 炸场 |
 
 ### 3.2 芭蕾 Ballet（已有 A → 再做 B/C/D，必要时 E）
@@ -227,6 +228,7 @@
 | **B** | 15s | demi-plié → battement tendu（前/旁/后）→ battement jeté → rond de jambe → développé → grand battement | 把杆单腿全套 |
 | ~~B~~ ✅ 已生成 `duo-ballet-b`（10s，即梦 Seedance 1.0 Fast，5 units） | 10s | demi-plié → tendu → jeté → rond de jambe → développé → grand battement | 把杆单腿全套 |
 | **C** | 15s | chassé → glissade → pas de bourrée → échappé → changement de pieds → sissonne | 流动连接 + 小跳 |
+| ~~C~~ ✅ 已生成 `duo-ballet-c`（10s，豆包 Seedance 2.0，5 units） | 10s | Chassé 追步 → Glissade 滑步 → Pas de bourrée 三步换位 → Échappé 打开（10s 版 4 动作） | 流动连接 + 小跳 |
 | **D** | 15s | pirouette → chaînés → piqué arabesque → attitude → fouetté → grand jeté | 旋转 + 大跳（高潮） |
 | E（可选） | 15s | cambré → penché → pas de chat → assemblé → port de bras 五位手 → révérence | 表演性 / 谢幕 |
 

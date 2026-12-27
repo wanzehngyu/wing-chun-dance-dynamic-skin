@@ -88,8 +88,16 @@
 | 街舞 A | `duo-hiphop`（bounce/rock/arm wave/指天/侧弓步/击掌/转身） | ✅ 5 units |
 | 街舞 B | `duo-hiphop-b`（Running Man / Cabbage Patch / Roger Rabbit / Kick Ball Change / Happy Feet） | ✅ 5 units |
 | 街舞 C | `duo-hiphop-c`（Harlem Shake / Dougie / Floss / Milly Rock，豆包 Seedance 2.0 出） | ✅ 5 units |
+| 街舞 D | `duo-hiphop-d`（Robot / Pop / Tutting / Lock，豆包 Seedance 2.0 出） | ✅ 5 units |
 | 芭蕾 A | `duo-ballet`（行礼 / port de bras / relevé 转 / arabesque / 高举） | ✅ 5 units |
 | 芭蕾 B | `duo-ballet-b`（plié / tendu / jeté / rond de jambe / développé / grand battement） | ✅ 5 units |
+| 芭蕾 C | `duo-ballet-c`（Chassé / Glissade / Pas de bourrée / Échappé，豆包 Seedance 2.0 出） | ✅ 5 units |
+
+## 剩余待做（2026-12-27 当日 3 次视频生成后，网页版提示「今日视频生成免费额度已用完」，剩 3 段明日再做）
+
+- 芭蕾 D（旋转 + 大跳）
+- 街舞 E（下地/旋转，可选）
+- 芭蕾 E（表演/谢幕，可选）
 
 ## 排期建议（按性价比）
 

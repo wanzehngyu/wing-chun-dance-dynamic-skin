@@ -220,7 +220,7 @@ window.__ModuleLoader__.load({
               if (j && j.tempo && j.tempo.bpm > 0) S.tempo = j.tempo;
               S.danceCurrent = (j && j.dance && j.dance.url) ? {
                 id: j.dance.dance, title: j.dance.title, url: j.dance.url, opacity: j.dance.opacity,
-                units: j.dance.units || [],
+                units: j.dance.units || [], style: j.dance.style || "",
                 songId: j.dance.songId, songTitle: j.dance.songTitle, fallback: j.dance.fallback
               } : null;
               syncDance();
