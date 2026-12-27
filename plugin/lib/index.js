@@ -409,6 +409,7 @@ export function apply(ctx) {
         "| songs:", danceSongs.map((s) => s.id + "->" + s.dance).join(", ") || "(none)", "from", DANCE_DIR);
     }
     function pickFallbackDance(prevId) {
+      if (danceDefault === "rig") return null; // 默认交给客户端的程序化双人骨骼舞（/moves 动作库），不再下放兜底视频
       if (!dances.length) return null;
       if (danceDefault && danceDefault !== "rotate") {
         const d = dances.find((x) => x.id === danceDefault);
@@ -593,6 +594,18 @@ export function apply(ctx) {
       let url;
       try { url = new URL(req.url || "/", "http://127.0.0.1"); } catch { res.writeHead(400); res.end(); return; }
 
+      if (url.pathname === "/moves") {
+        // Stage 8：程序化双人骨骼舞动作库（随插件目录分发，所有用户同一套）
+        try {
+          const raw = fs.readFileSync(path.join(__dirname, "moves.json"), "utf-8");
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+          res.end(raw);
+        } catch (e) {
+          res.writeHead(404, { "Content-Type": "text/plain" });
+          res.end("moves.json not found");
+        }
+        return;
+      }
       if (url.pathname === "/status") {
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
         res.end(statusJson());

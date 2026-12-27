@@ -44,6 +44,7 @@ wing-chun-dance-dynamic-skin/
 - [x] 2026-12-27：Stage 5 歌 → 舞段（不同歌跳不同舞步）—— 同一份舞段素材（如「我俩天下第一好」陶俑视频切出的几段舞步）登记进 `~/.dsh/wcds-dance/dance.json`，用 `wcds-dance.mjs bind` 给歌曲建指纹并绑定舞段；宿主用和 Stage 3 同一套指纹匹配识别在放的歌 → SSE `event: dance` `{type:"play", id, url, ...}` → 客户端背景跳舞层 `#wcds-dance`（淡在频谱柱后面、`opacity≈0.32` + 拍点脉动）换视频源；没绑定的歌按 `default`（默认 `rotate`）每次换歌轮换下一段舞；停歌 4–5s 淡出暂停；帧流停滞 1.5s 由看门狗兜底收掉。合成 3 首测试歌 + 2 段测试舞步端到端验证通过（见 `docs/stage5-screenshot.png`）
 - [x] 2026-12-27：Stage 6 打磨：动作单元编排（不再把视频切成 3 条独立舞段）—— `wcds-dance.mjs analyze` 用 ffmpeg 抽帧算运动曲线、动态规划在动作低谷切出 5 个「动作单元」（每段 1.8–4.0s，带 energy 0–1），整段视频登记为 1 条 clip `women-dance`（`dance.json` 里带 `units`）；客户端按当前歌曲 BPM 分 high（≥120）/ mid / low（≤100）三档，high 档只挑 energy ≥0.45 的单元、low 档只挑 energy ≤0.6 的单元，洗牌轮播 + 每轮左右镜像 + 播放速率 0.82–1.3×（按 BPM）；换段检查同时挂在 rAF 与 `timeupdate` 上，并加 150ms 后台定时器（窗口被遮挡/rAF 被节流时仍能淡入淡出与换段）。实测 148 BPM → high 档单元 + 1.23× + 镜像；92 BPM → low 档单元 + 0.82×；见 `docs/stage6-high.png` / `docs/stage6-low.png`
 - [x] 2026-12-27：Stage 7 姿态衔接 + 踩拍（针对「天下第一好素材」3 段剪影素材：`5秒.mp4` 与 `17秒.mp4` 前 5 秒逐帧一致 → 丢弃；`17秒.mp4` 与 `视频节点 1.mp4` 正好首尾相接 → ffmpeg 拼成 21s 主素材 `~/.dsh/wcds-dance/clips/women-shadow-21s.mp4`，登记为 `women-shadow`，默认兜底）。`analyze` 切段粒度改细（0.8–2.4s，21s → 10 个动作单元）并给每段加首/尾姿态描述子 `p0/p1`（16×9 灰度格子、零均值单位向量，144 维）；客户端选段由「洗牌」升级为「姿态匹配」：在当前档位候选里挑起点姿态最接近当前结束姿态（余弦相似度，可镜像翻转）的下一段，播放速率按「整拍」量化（`dur/(beatSec*base)` 取整，0.8–1.32×），换段时若距下一个拍点 60–320ms 就定格等到拍点再切（`timeupdate` + rAF + 150ms 后台定时器三路触发）；宿主 `loadDances` 透传 `p0/p1`。实测 148 BPM → high 档（单元 3→4→8→3→4→6，镜像、1.16–1.30×，接缝相似度 1.00/0.81/0.67）；92 BPM → low 档（0.80–0.95×，镜像、0.90–1.00）；见 `docs/stage7-high.png` / `docs/stage7-low.png`
+- [x] 2026-12-27：Stage 8 程序化双人卡通骨骼舞（不用视频生成额度，动作库 `plugin/lib/moves.json` 随插件分发、所有用户同一套）—— 以根目录 `人物跳舞素材/` 两张卡通人像为角色基础（DeepSeek 蓝发卫衣吉祥物 + OpenAI 银头盔角色，参考裁剪图 `docs/ref-deepseek-mascot.png` / `docs/ref-openai-mascot.png`）：左边蓝发角色正向、右边银盔角色水平镜像，同一套动作跳双人舞；**街舞 Hip-hop 14 段 + 芭蕾 Ballet 14 段**，每段 2–4 拍、由 3–5 个关键帧姿态（`base/bounceDown/wide/upV/crouch/lungeR/lungeL/clap/…`、`stand/plie/tenduR/arabR/attR/passeR/releve/glissR/saute/…`）组成，边界姿态共用同一姿态库；`rigStep` 用宿主 tempo 快照做「下一拍相位纠偏」的连续拍点时钟，动作按整拍切换、切换时 0.5 拍 smoothstep 从上一帧真实姿态过渡（衔接顺滑）；BPM 分档选舞种：≥120 → 街舞、≤100 → 芭蕾、中间保持当前（免来回跳）；角色画在 `#wcds-dancer` canvas（插在频谱 canvas 之前 → 频谱柱在角色之上），恒定 `opacity 0.40`（不做闪烁），底部居中 Q 版尺寸 `min(H*0.40, W*0.24)` 不挡正文；无声音 1.5s 淡出；`dance.json` 的 `default` 设为 `"rig"`（宿主 `pickFallbackDance` 返回 null，不再下放兜底视频；想回视频舞段把 default 改回 clip id 即可）；`/moves` 由宿主 `index.js` 提供；控制浮层新增 `🕺 舞蹈：开/关`。另外把 `paint` 拆出 `drawFrame`，150ms 后台定时器在 rAF 停摆（窗口被遮挡）时也重绘频谱柱。实测桌面端：148 BPM → 街舞档（`hh-toprock/hh-armpush/hh-bounce/hh-point…` 轮换，conf 0.74–0.80）；92 BPM → 芭蕾档（`bl-arabesque/bl-chasse/bl-attitude/bl-portdebras…`，conf 0.68–0.87）；见 `docs/stage8-high.png` / `docs/stage8-low.png`
 - [ ] Stage 2 原生版（Windows）—— WASAPI loopback helper（本机是 Apple Silicon Mac mini，没法本地测；等有 Windows 机器再写/验）
 
 ![Stage 1 截图](docs/stage1-screenshot.png)
@@ -77,6 +78,14 @@ wing-chun-dance-dynamic-skin/
 ![Stage 7 剪影素材 慢歌档](docs/stage7-low.png)
 
 > 截图 10（Stage 7，92 BPM）：low 档选安静单元，速率 0.8–0.95×。
+
+![Stage 8 程序化骨骼舞 快歌档（街舞）](docs/stage8-high.png)
+
+> 截图 11（Stage 8，148 BPM → 街舞档）：左 DeepSeek 蓝发卫衣吉祥物 + 右 OpenAI 银盔角色（镜像），正在做 `hh-toprock` 的左右摇摆动作；频谱柱画在角色上面，角色恒定 opacity 0.40 不挡字。
+
+![Stage 8 程序化骨骼舞 慢歌档（芭蕾）](docs/stage8-low.png)
+
+> 截图 12（Stage 8，92 BPM → 芭蕾档）：`bl-chasse` 滑步（双臂圆弧展开、一腿向侧擦出），Q 版比例、站位于正文下方。
 
 ![Stage 6 快歌档截图](docs/stage6-high.png)
 
@@ -165,9 +174,23 @@ node plugin/tools/wcds-dance.mjs list    # 会显示每个舞段的动作单元�
 - 限制：21s 素材只有这一支剪影舞，重组的是同一套动作；想要“激情歌跳另一套舞蹈”需要新的舞种素材（用视频生成模型按参考帧生成同风格剪影舞段，或换用 `women-dance`（15s 彩色窗版）作为第二个 clip 绑定到特定歌）。
 - AI 测试段（2026-12-27）：用视频生成（seedance_2.0_fast，8s，720p，参考 21s 素材两帧 + “纯白剪影双人街舞”提示词）生成了一段同风格剪影街舞，已登记为 `women-shadow-hiphop`（4 个动作单元，能量 0/0.98/0.33/1）——风格（白剪影/黑灰舞台/同两位角色轮廓）成立，但运动量（12fps 帧差均值 7.15）低于原素材（12.79），“更热烈”还不够；第二次生成时视频额度用完未重试。可先用 `curl "http://127.0.0.1:7891/ctl?dance=women-shadow-hiphop"` 预览，或在 `wcds-dance.mjs bind` 时把它绑给高 BPM 的歌。
 
+## Stage 8：程序化双人卡通骨骼舞（动作库 moves.json + 2D rig）
+
+视频生成路线被额度拦截（`video_generation` 返回免费视频额度已用完，`video_token_compute` 所有模型校验未通过 —— 账号的 3800 是通用额度，视频额度独立，不能拿来生视频），于是按用户选的舞种改成**纯代码渲染**：不依赖任何视频素材、不消耗额度，动作库随插件目录分发（换机器/换用户也是同一套）。
+
+- 角色：根目录 `人物跳舞素材/Designing_DeepSeek_cartoon_mascot_ec6202f9.png`（裁成 `docs/ref-deepseek-mascot.png`）→ 蓝发 + 耳机 + 蓝卫衣的白裤吉祥物（左，正向）；`OpenAI_cartoon_character_design_d8f4341a.png`（裁成 `docs/ref-openai-mascot.png`）→ 银头盔 + 深蓝卫衣 + 青绿滚边的角色（右，水平镜像）。渲染代码在 `client.js` 的 `rigDrawDancer`（Canvas 2D：腿/躯干/双臂/头分层，Q 版短腿大头，圆角描边）。
+- 动作库 `plugin/lib/moves.json`：`styles.hiphop`（14 段：Bounce / Rock / Two Step / Arm Push / Point Groove / Hop / Running Man / Cabbage Patch / Wave / Pop / Slide / Spin Arms / Stomp & Clap / Top Rock）与 `styles.ballet`（14 段：Plié / Port de Bras / Tendu ×2 / Relevé / Passé ×2 / Arabesque ×2 / Attitude / Chassé / Sauté / Rond de Jambe / Épaulement），每段 2–4 拍、`seq` 为 `[归一化时间, 姿态名]` 关键帧；姿态是 13 通道向量 `[x, y, lean, head, squash, sl, el, sr, er, hl, kl, hr, kr]`（角度单位 deg，手臂 0=下垂 / 90=平举 / 160=上举，肘/膝为相对弯曲角），代表姿态（`base/wide/upV/crouch/lungeR/lungeL/clap/bounceDown/bounceUp`、`stand/plie/releve/fifthHi/tenduR/arabR/attR/passeR/glissR/saute/epauR`）被多个动作共用 → 边界姿态覆盖常见姿态，动作之间接得上。
+- 节拍同步（`rigStep`）：宿主 `/stream` 的 `tempo` 快照（`at + nextBeatInMs` 给出「下一拍」时刻，`at` 是 `Date.now()` 口径）只用来算**拍点相位**，本机 `r.beat` 按 `60000/bpm` 连续累加，相位误差 >0.35 拍硬纠、其余 8% 软拉（不受每 0.5s 一次的快照抖动影响）；没有 tempo（conf<0.45）时按 110 BPM 自由律动。
+- 换段与衔接：`r.beat` 走过 `move.beats` 就换下一段（随机但避开上一段；`energy>0.6` 时偏向 `energy≥0.45` 的动作）；新段开始的前 0.5 拍，把**上一帧真实姿态**与当前动作姿态做 smoothstep 混合 → 换段/换舞种不跳变。关键帧之间也是 smoothstep 插值。
+- 舞种切换：`bpm≥120 → hiphop`，`bpm≤100 → ballet`，100–120 之间保持当前舞种（避免在两档边界来回跳）。
+- 显隐与分层：canvas `#wcds-dancer` 插在 `#wcds-canvas` 之前（频谱柱在角色上面，`#root` 又在这两层之上，所以文字永远最清楚）；固定 `opacity 0.40`（无脉动）；有声音（`lastFrameAt` 1.5s 内有原生帧 / live 模式 `lastLoudAt` 1.5s 内有够响的帧）淡入，没声音淡出；命中 Stage 3 全屏 cue 或有视频舞段 `danceCurrent.url` 时让位；`🕺 舞蹈：开/关` 可关。
+- 宿主要配的一行：`~/.dsh/wcds-dance/dance.json` 里 `"default": "rig"`（`pickFallbackDance` 遇到 `rig` 返回 null，兜底交给客户端的骨骼舞）；要切回视频舞段把 default 改回 clip id 并 `/ctl?reload=1`。`/moves` 返回 `plugin/lib/moves.json` 原文（宿主 `index.js`）。
+- 实测（桌面端，合成 148/92 BPM 音轨经系统输出采集）：148 BPM → hiphop（`hh-toprock → hh-armpush → hh-cabbage → hh-bounce → hh-point…`，conf 0.74–0.80）；92 BPM → ballet（`bl-arabesque → bl-chasse → bl-attitude → bl-epaulement → bl-portdebras…`，conf 0.68–0.87）；页面隐藏（rAF 停摆）时由 150ms 定时器同时兜底 `danceTick + rigTick + drawFrame`，频谱与舞蹈照常动。
+- 已知取舍：动作是 2D 骨骼程序化渲染，风格是 Q 版卡通而不是真人舞；目前只有街舞/芭蕾两套（可继续往 `moves.json` 加舞种，如伦巴、蒙古舞、傣族舞的调研动作清单已整理）。
+
 ## Stage 4：实时节拍估计（tempo.js，背景跳舞层的拍点脉动用）
 
-`lib/tempo.js` 实时估 BPM + 拍点相位（低频加权谱通量 onset → 60..180 BPM 梳状搜索 + 倍频消歧 → 最近 3.5s 拍点网格扫描求相位），每 0.5s 通过 SSE 发 `event: tempo` `{bpm, conf, active, energy, nextBeatInMs, at}`。客户端目前**不再**用它 —— 原先的拍点脉动会让整个页面跟着闪、看花眼，已去掉（`/status` 的 `tempo` 仍保留，后续想要别的节拍玩法可再用）。
+`lib/tempo.js` 实时估 BPM + 拍点相位（低频加权谱通量 onset → 60..180 BPM 梳状搜索 + 倍频消歧 → 最近 3.5s 拍点网格扫描求相位），每 0.5s 通过 SSE 发 `event: tempo` `{bpm, conf, active, energy, nextBeatInMs, at}`。原先的拍点脉动会让整个页面跟着闪、看花眼，已去掉（`/status` 的 `tempo` 仍保留）；Stage 8 起 `tempo` 重新被客户端使用 —— 只用来给程序化骨骼舞做整拍对齐和按 BPM 选舞种，**不做**任何视觉闪烁。
 
 ## 安装（本地）
 

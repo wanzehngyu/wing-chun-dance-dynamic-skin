@@ -41,6 +41,8 @@ window.__ModuleLoader__.load({
       "#wcds-video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; transition: opacity .6s ease; background: transparent; display: block; }",
       /* Stage 4：随歌换节奏的跳舞层（淡在背景里，插在 canvas 之前 → 频谱柱画在它上面；透明度由 JS 逐帧驱动） */
       "#wcds-dance { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; background: transparent; display: block; filter: saturate(.8) brightness(1.04); }",
+      /* Stage 8：程序化双人骨骼舞 canvas（最底层，插在频谱 canvas 之前；透明度由 JS 淡入淡出） */
+      "#wcds-dancer { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; pointer-events: none; opacity: 0; display: none; }",
       ".wcds-controls { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: flex; gap: 8px; align-items: center; pointer-events: auto; font: 500 12px/1.2 var(--dsw-font-family, system-ui, sans-serif); }",
       ".wcds-btn { padding: 6px 10px; border-radius: 999px; border: 1px solid rgba(127,127,127,.35); background: rgba(127,127,127,.14); color: inherit; cursor: pointer; }",
       ".wcds-btn:hover { background: rgba(127,127,127,.26); }",
@@ -73,6 +75,17 @@ window.__ModuleLoader__.load({
       danceSeq: null,      // 动作单元编排状态：{ clipId, units, tier, lastUnit, prevUnit, idx, unit, rate, flip, pending }
       danceTicker: 0,      // 后台定时器（rAF 停摆时接管跳舞层淡入淡出/换段）
       lastPaintAt: 0,      // 上次 rAF paint 的时间戳
+      // Stage 8：程序化双人骨骼舞
+      rigOn: true,         // 舞蹈开关
+      rigOpacity: 0,
+      rigCanvas: null,
+      rigCtx: null,
+      rig: null,           // { beat, lastTs, beatMs, style, cur, startBeat, prevPose, lastPose, lastMove, seqCount }
+      rigStyle: null,      // 'hiphop' | 'ballet'
+      moves: null,         // /moves 动作库 JSON
+      movesLoading: false,
+      lastFrameAt: 0,      // 最近一次收到原生频谱帧的本地时间戳（判"有声音"）
+      lastLoudAt: 0,       // live 模式下最近一次"够响"的时间戳
       status: "",
       statusTimer: 0,
       audioCtx: null,
@@ -129,6 +142,9 @@ window.__ModuleLoader__.load({
         var v = sum / (b1 - b0 + 1) / 255;
         S.bands[i] += (v - S.bands[i]) * 0.5;
       }
+      var lv = 0;
+      for (var q = 0; q < 16; q++) lv += S.bands[q];
+      if (lv / 16 > 0.06) S.lastLoudAt = Date.now();
     }
 
     function stopLive() {
@@ -187,6 +203,7 @@ window.__ModuleLoader__.load({
 
     function startNative() {
       if (S.es || typeof EventSource === "undefined") return;
+      loadMoves();
       try {
         var es = new EventSource(NATIVE_BASE + "/stream");
         S.es = es;
@@ -219,6 +236,7 @@ window.__ModuleLoader__.load({
           S.nativeSrc = f.src || "system";
           S.nativeReady = true;
           S.mode = "native";
+          S.lastFrameAt = Date.now();
         };
         es.onerror = function () {
           // EventSource 会自己重连；这里只把状态退回去
@@ -513,6 +531,8 @@ window.__ModuleLoader__.load({
         if (Date.now() - S.lastPaintAt < 200) return;
         S._tickByTimer = true;
         try { danceTick(); } catch (e) {}
+        try { rigTick(Date.now()); } catch (e) {}
+        try { drawFrame(performance.now()); } catch (e) {}
         S._tickByTimer = false;
       }, 150);
     }
@@ -566,9 +586,316 @@ window.__ModuleLoader__.load({
       setNativeSource(order[(i + 1) % order.length]);
     }
 
+    // =============== Stage 8：程序化双人卡通骨骼舞（动作库 plugin/lib/moves.json，所有用户同一套） ===============
+    var RIG_OPACITY = 0.40;
+
+    function loadMoves() {
+      if (S.moves || S.movesLoading) return;
+      S.movesLoading = true;
+      try {
+        fetch(NATIVE_BASE + "/moves").then(function (r) { return r.json(); }).then(function (j) {
+          if (j && j.styles) { S.moves = j; bump(); }
+          S.movesLoading = false;
+        }).catch(function () { S.movesLoading = false; });
+      } catch (e) { S.movesLoading = false; }
+    }
+
+    function ensureRigCanvas() {
+      if (S.rigCanvas) return S.rigCanvas;
+      var c = document.createElement("canvas");
+      c.id = "wcds-dancer";
+      c.setAttribute("aria-hidden", "true");
+      // 插在频谱 canvas 之前 → 频谱柱画在角色上面，角色永远在最底层
+      var ref = (S.canvas && S.canvas.parentNode === document.body) ? S.canvas : document.body.firstChild;
+      document.body.insertBefore(c, ref);
+      S.rigCanvas = c;
+      S.rigCtx = c.getContext("2d");
+      return c;
+    }
+
+    function rigActive(now) {
+      if (!S.rigOn || !S.skinOn) return false;
+      if (S.cue) return false;
+      if (S.danceCurrent && S.danceCurrent.url) return false;  // 有视频舞段时让位给视频
+      if (!S.moves) return false;
+      if (S.mode === "native") return !!(S.lastFrameAt && now - S.lastFrameAt < 1500);
+      if (S.mode === "live") return !!(S.lastLoudAt && now - S.lastLoudAt < 1500);
+      return false;
+    }
+
+    // BPM 分档选舞种：≥120 → 街舞；≤100 → 芭蕾；中间保持当前舞种（避免来回跳）
+    function rigPickStyle() {
+      var t = S.tempo;
+      if (t && t.active && t.conf >= 0.45 && t.bpm > 0) {
+        if (t.bpm >= 120) return "hiphop";
+        if (t.bpm <= 100) return "ballet";
+        if (S.rigStyle) return S.rigStyle;
+        return (t.energy || 0) >= 0.45 ? "hiphop" : "ballet";
+      }
+      return S.rigStyle || "hiphop";
+    }
+
+    // 节拍时钟：以宿主 tempo 快照的「下一拍时刻」为网格原点，本机连续推进 + 轻拉同步
+    function rigStep(now) {
+      var r = S.rig;
+      if (!r) {
+        r = S.rig = { beat: 0, lastTs: now, beatMs: 545, style: null, cur: null, startBeat: 0, prevPose: null, lastPose: null, lastMove: null, seqCount: 0 };
+      }
+      var t = S.tempo;
+      var hasTempo = !!(t && t.active && t.conf >= 0.45 && t.bpm > 0);
+      var bm = hasTempo ? 60000 / t.bpm : 60000 / 110; // 无节拍快照时按 110 BPM 自由律动
+      var dt = Math.max(0, Math.min(250, now - r.lastTs));
+      r.lastTs = now;
+      r.beat += dt / r.beatMs;
+      r.beatMs = bm;
+      if (hasTempo && t.at && t.nextBeatInMs > 0) {
+        // 宿主给的是「下一拍」的时刻 → 只能算拍点相位；本机 r.beat 自己连续累加，只做相位纠偏
+        var target = (now - (t.at + t.nextBeatInMs)) / bm;
+        var gp = target - Math.floor(target);          // 拍点网格相位 [0,1)
+        var mine = r.beat - Math.floor(r.beat);
+        var err = mine - gp;
+        if (err > 0.5) err -= 1; else if (err < -0.5) err += 1;
+        if (Math.abs(err) > 0.35) r.beat -= err; else r.beat -= err * 0.08;
+      }
+      var style = rigPickStyle();
+      if (style !== r.style) { r.style = style; r.cur = null; r.prevPose = null; r.startBeat = r.beat; }
+      S.rigStyle = style;
+      var lib = S.moves.styles[style];
+      if (!lib || !lib.moves || !lib.moves.length) return null;
+      if (!r.cur || r.beat >= r.startBeat + r.cur.move.beats) {
+        if (r.lastPose) r.prevPose = r.lastPose; // 从上一帧真实姿态起跳，换段不跳变
+        var pool = lib.moves.filter(function (m) { return m.id !== r.lastMove; });
+        if (!pool.length) pool = lib.moves;
+        var pick = pool[Math.floor(Math.random() * pool.length)];
+        if (hasTempo && (t.energy || 0) > 0.6) {
+          var hot = pool.filter(function (m) { return m.energy >= 0.45; });
+          if (hot.length) pick = hot[Math.floor(Math.random() * hot.length)];
+        }
+        r.cur = { move: pick };
+        r.lastMove = pick.id;
+        r.startBeat = r.beat;
+        r.seqCount++;
+      }
+      var move = r.cur.move;
+      var tt = (r.beat - r.startBeat) / move.beats;
+      tt = Math.max(0, Math.min(1, tt));
+      var pose = rigEvalPose(lib.poses, move, tt);
+      var elapsed = r.beat - r.startBeat;
+      if (r.prevPose && elapsed < 0.5) { // 0.5 拍平滑过渡到新动作
+        var a = elapsed / 0.5; a = a * a * (3 - 2 * a);
+        var blended = new Array(pose.length);
+        for (var i = 0; i < pose.length; i++) blended[i] = r.prevPose[i] + (pose[i] - r.prevPose[i]) * a;
+        pose = blended;
+      }
+      r.lastPose = pose;
+      r.t = tt; r.progress = elapsed;
+      return { pose: pose, style: style, move: move };
+    }
+
+    function rigEvalPose(poses, move, t) {
+      var seq = move.seq, a = seq[0], b = seq[seq.length - 1];
+      for (var i = 0; i < seq.length - 1; i++) {
+        if (t >= seq[i][0] && t <= seq[i + 1][0]) { a = seq[i]; b = seq[i + 1]; break; }
+      }
+      var pa = poses[a[1]], pb = poses[b[1]];
+      if (!pa) { pa = poses[Object.keys(poses)[0]]; }
+      if (!pb) pb = pa;
+      var span = b[0] - a[0];
+      var k = span > 0 ? (t - a[0]) / span : 1;
+      k = Math.max(0, Math.min(1, k)); k = k * k * (3 - 2 * k);
+      var out = new Array(pa.length);
+      for (var j = 0; j < pa.length; j++) out[j] = pa[j] + (pb[j] - pa[j]) * k;
+      return out;
+    }
+
+    function rigRR(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+      else { ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+    }
+
+    var RIG_CHAR = {
+      A: { // DeepSeek 蓝发卫衣吉祥物
+        hoodie: "#3a7bea", hoodieDark: "#2a5fc4", pants: "#d7e4fb", shoe: "#3e9df0",
+        skin: "#ffd9c2", hair: "#2f78e6", hairLight: "#9fd8f8", accent: "#bfe6ff", head: "hair"
+      },
+      B: { // OpenAI 银头盔角色
+        hoodie: "#2a3648", hoodieDark: "#1d2735", pants: "#28384a", shoe: "#35c9b6",
+        skin: "#ffd9c2", helmet: "#d9e0e8", helmetDark: "#aeb9c6", accent: "#3fd0bd", head: "helmet"
+      }
+    };
+
+    // 二维卡通骨骼渲染：pose = [x, y, lean, head, squash, sl, el, sr, er, hl, kl, hr, kr]
+    function rigDrawDancer(ctx, cx, groundY, h, pose, C, flip) {
+      var x = pose[0] * h, y = pose[1] * h, lean = pose[2], headTilt = pose[3], squash = pose[4];
+      var sl = pose[5], el = pose[6], sr = pose[7], er = pose[8], hl = pose[9], kl = pose[10], hr = pose[11], kr = pose[12];
+      var D = Math.PI / 180;
+      ctx.save();
+      ctx.translate(cx + (flip ? -x : x), groundY - y);
+      if (flip) ctx.scale(-1, 1);
+
+      // 地面投影
+      ctx.fillStyle = "rgba(0,0,0,0.10)";
+      ctx.beginPath(); ctx.ellipse(0, -0.01 * h, 0.30 * h, 0.05 * h, 0, 0, Math.PI * 2); ctx.fill();
+
+      ctx.scale(1, squash);
+      var hipY = -0.34 * h;
+
+      // 腿（Q 版短腿：大腿 0.175h + 小腿 0.165h + 鞋）
+      function leg(side, ha, ka) {
+        var hx = side * 0.06 * h, hy = hipY;
+        var a1 = ha * D;
+        var kx = hx + side * Math.sin(a1) * 0.175 * h, ky = hy + Math.cos(a1) * 0.175 * h;
+        var a2 = (ha + ka) * D;
+        var fx = kx + side * Math.sin(a2) * 0.165 * h, fy = ky + Math.cos(a2) * 0.165 * h;
+        ctx.lineCap = "round"; ctx.lineJoin = "round";
+        ctx.strokeStyle = C.pants; ctx.lineWidth = 0.12 * h;
+        ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(kx, ky); ctx.lineTo(fx, fy); ctx.stroke();
+        ctx.fillStyle = C.shoe;
+        ctx.beginPath(); ctx.ellipse(fx + side * 0.02 * h, fy + 0.015 * h, 0.075 * h, 0.045 * h, side * 0.25, 0, Math.PI * 2); ctx.fill();
+      }
+      leg(-1, hl, kl); leg(1, hr, kr);
+
+      // 躯干组（绕骨盆旋转）
+      ctx.save();
+      ctx.translate(0, hipY);
+      ctx.rotate(lean * D);
+
+      var torsoH = 0.30 * h;
+      // 手臂：shoulder 0=下垂 90=平举 160=上举；elbow 为相对弯曲
+      function arm(side, sa, ea, front) {
+        var sx = side * 0.125 * h, sy = -torsoH + 0.035 * h;
+        var a1 = sa * D;
+        var ex = sx + side * Math.sin(a1) * 0.15 * h, ey = sy + Math.cos(a1) * 0.15 * h;
+        var a2 = (sa + ea) * D;
+        var hx2 = ex + side * Math.sin(a2) * 0.14 * h, hy2 = ey + Math.cos(a2) * 0.14 * h;
+        ctx.lineCap = "round"; ctx.lineJoin = "round";
+        ctx.strokeStyle = front ? C.hoodie : C.hoodieDark; ctx.lineWidth = 0.095 * h;
+        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+        ctx.lineWidth = 0.085 * h;
+        ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(hx2, hy2); ctx.stroke();
+        ctx.fillStyle = C.skin;
+        ctx.beginPath(); ctx.arc(hx2, hy2, 0.048 * h, 0, Math.PI * 2); ctx.fill();
+      }
+      arm(-1, sl, el, false); arm(1, sr, er, false);
+
+      // 躯干（卫衣）
+      ctx.fillStyle = C.hoodie;
+      rigRR(ctx, -0.145 * h, -torsoH, 0.29 * h, torsoH + 0.03 * h, 0.09 * h); ctx.fill();
+      ctx.fillStyle = C.accent;
+      rigRR(ctx, -0.145 * h, -0.05 * h, 0.29 * h, 0.055 * h, 0.028 * h); ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.arc(0, -torsoH * 0.62, 0.042 * h, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = C.hoodie;
+      ctx.beginPath(); ctx.arc(0, -torsoH * 0.62, 0.024 * h, 0, Math.PI * 2); ctx.fill();
+
+      // 头（绕脖子转 headTilt）
+      ctx.save();
+      ctx.translate(0, -torsoH + 0.01 * h);
+      ctx.rotate(headTilt * D);
+      ctx.translate(0, torsoH - 0.01 * h);
+      var headY = -torsoH - 0.12 * h, hr = 0.20 * h;
+      ctx.fillStyle = C.skin;
+      ctx.beginPath(); ctx.arc(0, headY, hr, 0, Math.PI * 2); ctx.fill();
+      if (C.head === "hair") {
+        ctx.fillStyle = C.hair;
+        ctx.beginPath(); ctx.arc(0, headY, hr * 1.04, Math.PI * 1.02, Math.PI * 1.98); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(-0.07 * h, headY - hr * 0.45, 0.11 * h, 0.08 * h, -0.3, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(0.07 * h, headY - hr * 0.45, 0.11 * h, 0.08 * h, 0.3, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = C.hair; ctx.lineWidth = 0.035 * h; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(0.01 * h, headY - hr * 1.0); ctx.quadraticCurveTo(0.05 * h, headY - hr * 1.45, 0.13 * h, headY - hr * 1.38); ctx.stroke();
+        ctx.strokeStyle = C.hairLight; ctx.lineWidth = 0.045 * h;
+        ctx.beginPath(); ctx.arc(0, headY, hr * 1.06, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke();
+        ctx.fillStyle = C.hairLight;
+        ctx.beginPath(); ctx.ellipse(-hr * 1.0, headY, 0.045 * h, 0.075 * h, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(hr * 1.0, headY, 0.045 * h, 0.075 * h, 0, 0, Math.PI * 2); ctx.fill();
+      } else {
+        ctx.fillStyle = C.helmet;
+        ctx.beginPath(); ctx.arc(0, headY - 0.005 * h, hr * 1.07, Math.PI * 0.98, Math.PI * 2.02); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = C.helmetDark;
+        ctx.beginPath(); ctx.ellipse(0, headY - hr * 0.42, hr * 0.82, hr * 0.20, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = C.accent;
+        ctx.beginPath(); ctx.arc(-hr * 1.0, headY + 0.005 * h, 0.055 * h, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(hr * 1.0, headY + 0.005 * h, 0.055 * h, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.55)";
+        ctx.beginPath(); ctx.ellipse(-0.05 * h, headY - hr * 0.62, 0.05 * h, 0.022 * h, -0.35, 0, Math.PI * 2); ctx.fill();
+      }
+      if (C.head === "hair") {
+        ctx.fillStyle = "#1e2430";
+        ctx.beginPath(); ctx.arc(-0.065 * h, headY + 0.01 * h, 0.024 * h, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(0.065 * h, headY + 0.01 * h, 0.024 * h, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath(); ctx.arc(-0.058 * h, headY + 0.002 * h, 0.008 * h, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(0.072 * h, headY + 0.002 * h, 0.008 * h, 0, Math.PI * 2); ctx.fill();
+      } else {
+        ctx.fillStyle = "#233042";
+        rigRR(ctx, -0.10 * h, headY - 0.022 * h, 0.062 * h, 0.06 * h, 0.028 * h); ctx.fill();
+        rigRR(ctx, 0.038 * h, headY - 0.022 * h, 0.062 * h, 0.06 * h, 0.028 * h); ctx.fill();
+        ctx.fillStyle = C.accent;
+        rigRR(ctx, -0.088 * h, headY - 0.012 * h, 0.038 * h, 0.022 * h, 0.01 * h); ctx.fill();
+        rigRR(ctx, 0.05 * h, headY - 0.012 * h, 0.038 * h, 0.022 * h, 0.01 * h); ctx.fill();
+      }
+      ctx.fillStyle = "rgba(255,120,120,0.35)";
+      ctx.beginPath(); ctx.ellipse(-0.115 * h, headY + 0.06 * h, 0.032 * h, 0.02 * h, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(0.115 * h, headY + 0.06 * h, 0.032 * h, 0.02 * h, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#8a4a3a"; ctx.lineWidth = 0.018 * h; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(0, headY + 0.055 * h, 0.045 * h, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+      ctx.restore();
+
+      arm(-1, sl, el, true); arm(1, sr, er, true);
+
+      ctx.restore(); // torso
+      ctx.restore(); // character
+    }
+
+    function rigTick(now) {
+      now = Date.now(); // 统一用墙钟：宿主 tempo.at / nextBeatInMs 都是 Date.now() 口径（rAF 传入的是 performance.now）
+      var cv = ensureRigCanvas(); if (!cv) return;
+      var on = rigActive(now);
+      var target = on ? RIG_OPACITY : 0;
+      S.rigOpacity += (target - S.rigOpacity) * (S._tickByTimer ? 0.35 : 0.12);
+      if (Math.abs(target - S.rigOpacity) < 0.005) S.rigOpacity = target;
+      if (S.rigOpacity <= 0.002) {
+        if (cv.style.display !== "none") cv.style.display = "none";
+        if (!on) return;
+      } else {
+        if (cv.style.display !== "block") cv.style.display = "block";
+        var op = S.rigOpacity.toFixed(3);
+        if (cv.style.opacity !== op) cv.style.opacity = op;
+      }
+      var stt = null;
+      if (on) stt = rigStep(now);
+      else if (S.rig && S.rig.lastPose && S.rig.style) stt = { pose: S.rig.lastPose, style: S.rig.style };
+      if (!stt) return;
+      var dpr = Math.min(window.devicePixelRatio || 1, 2);
+      var W = window.innerWidth, H = window.innerHeight;
+      var cw = Math.floor(W * dpr), chh = Math.floor(H * dpr);
+      if (cv.width !== cw || cv.height !== chh) { cv.width = cw; cv.height = chh; }
+      var ctx = S.rigCtx;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      var h = Math.min(H * 0.40, W * 0.24);
+      var groundY = H - Math.max(10, h * 0.07);
+      // 很淡的舞台光晕，让角色"站"在画面里
+      var g = ctx.createRadialGradient(W * 0.5, H * 0.98, h * 0.1, W * 0.5, H * 0.98, W * 0.28);
+      g.addColorStop(0, "rgba(110,170,255,0.10)");
+      g.addColorStop(1, "rgba(110,170,255,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, H * 0.5, W, H * 0.5);
+      var pose = stt.pose;
+      // 双人站位：DeepSeek 蓝发（左，正向）+ OpenAI 银盔（右，镜像），同一套动作
+      rigDrawDancer(ctx, W * 0.40, groundY, h, pose, RIG_CHAR.A, false);
+      rigDrawDancer(ctx, W * 0.60, groundY, h, pose, RIG_CHAR.B, true);
+    }
+
     // ---------------- 绘制 ----------------
     function paint(now) {
       S.raf = requestAnimationFrame(paint);
+      drawFrame(now);
+    }
+
+    // 单帧绘制（rAF 与后台定时器共用，窗口被遮挡时频谱柱也能继续画）
+    function drawFrame(now) {
       var c = S.canvas, ctx = S.ctx2d;
       if (!c || !ctx) return;
       var dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -580,6 +907,7 @@ window.__ModuleLoader__.load({
 
       S.lastPaintAt = Date.now();
       danceTick();
+      try { rigTick(now); } catch (e) {}
 
       if (!S.skinOn) return;
 
@@ -652,6 +980,8 @@ window.__ModuleLoader__.load({
       if (S.danceEl && S.danceEl.parentNode) S.danceEl.parentNode.removeChild(S.danceEl);
       S.danceEl = null; S.danceClipId = null; S.danceVisible = false; S.danceOpacity = 0;
       S.tempo = null; S.dances = []; S.danceCurrent = null; S.danceSeq = null;
+      if (S.rigCanvas && S.rigCanvas.parentNode) S.rigCanvas.parentNode.removeChild(S.rigCanvas);
+      S.rigCanvas = null; S.rigCtx = null; S.rig = null; S.rigOpacity = 0; S.rigStyle = null; S.lastFrameAt = 0; S.lastLoudAt = 0;
       if (S.canvas && S.canvas.parentNode) S.canvas.parentNode.removeChild(S.canvas);
       S.canvas = null;
       S.ctx2d = null;
@@ -694,6 +1024,12 @@ window.__ModuleLoader__.load({
             onClick: function () { S.skinOn = !S.skinOn; syncDance(); bump(); }
           }, S.skinOn ? "🎵 频谱：开" : "🎵 频谱：关"),
           srcBtn,
+          h("button", {
+            className: "wcds-btn",
+            type: "button",
+            title: "程序化双人卡通骨骼舞：随节拍自动切动作（≥120BPM 街舞 / ≤100BPM 芭蕾）",
+            onClick: function () { S.rigOn = !S.rigOn; bump(); }
+          }, S.rigOn ? "🕺 舞蹈：开" : "🕺 舞蹈：关"),
           fallbackBtn
         ),
         S.status ? h("div", { className: "wcds-tip" }, S.status) : null
