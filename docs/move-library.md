@@ -1,0 +1,268 @@
+# 街舞 / 芭蕾 动作词典与「动作采集分镜」（Stage 10 规划稿）
+
+> 目的：额度有限时，先把 **街舞（Hip-hop）** 和 **芭蕾（Ballet）** 两个舞种的动作**采集得越全越细越好**。
+> 做法：把动作拆成 2–3 秒的「动作单元」拍进视频 → `wcds-dance.mjs add` 自动切成 units（带能量 + 首尾姿态 p0/p1）→ 客户端按歌曲 BPM 档位 + 姿态衔接 + 整拍量化从单元池里挑段组合。
+> 素材越多、边界姿态越全，同一首歌能组合出的序列就越多，**不同歌（不同 BPM / 能量 / 选段种子）理论上可以做到完全不同的动作序列**。
+
+---
+
+## 0. 已验证的事实（生成工具现状）
+
+| 通道 | 能用什么 | 现状 |
+| --- | --- | --- |
+| 豆包客户端「AI 创作 → 视频」 | Seedance 2.6 / 2.6 Flash / 2.5 / 2.5 Flash / 2.0 / 2.0 Fast / 2.0 Mini；比例 自动/21:9/16:9/4:3/1:1/3:4/9:16；时长滑块 **4–15s**；「+」可加本地文件（参考图/视频） | 界面可正常操作（2026-12-27 实测）；3800 积分在此入口使用 |
+| 工作模式对话内 `video_generation` 工具 | seedance_2.0_fast 等 | 仍返回「当前免费视频额度已用完」，`video_token_compute` 额度校验未通过 —— **与豆包 AI 创作的 3800 积分不是同一个池子** |
+| 即梦插件（`dreamina-canvas`） | 仅 `seedance_pro_fast`（即梦 Seedance 1.0 Fast，720p，单张首帧、5–10s）非 VIP 可用，20 积分/10s | 剩余 60 积分 ≈ 还能出 3 段 10s |
+
+**角色参考图**：`docs/duo-first-frame.png`（16:9 双人合影首帧，1920×1080，Seedream 5.5 生成，0 积分）。
+
+---
+
+## 1. 街舞 Hip-hop 动作词典（按功能分层）
+
+来源：FraGue 90+ 动作表、116 个 Hiphop 基础元素清单、俄联邦健身操规则动作示例、Udemy 教学大纲。
+
+### 1.1 律动 / Groove（所有动作的底色，任何拍子都能接）
+
+| 动作 | 中文/要点 |
+| --- | --- |
+| Bounce | 弹动：膝盖随拍上下弹，肩放松 |
+| Rock | 上身/肩左右摇 |
+| Down bounce / Bounce groove | 重拍向下沉的重律动 |
+| Body wave / 躯干波浪 | 头→胸→胯依次传导的波浪 |
+| Isolation | 头 / 肩 / 胸 / 胯分离律动（开发身体控制） |
+| Bart Simpson | 上身前倾再回弹的律动 |
+
+### 1.2 Old School（70–90 年代，站姿大动作，最出片）
+
+| 动作 | 中文/要点 |
+| --- | --- |
+| Running Man | 跑步人：原地交替抬膝 + 手臂像拉绳一样前后摆 |
+| Roger Rabbit | 兔子：单脚向后交叉点地、加弹动与跳跃，左右换脚 |
+| Cabbage Patch | 卷心菜：双臂在胸前画圆 + 胯反方向摆 |
+| Smurf | 蓝精灵：双膝下压、身体前倾，双臂交替向前“游” |
+| Steve Martin | 踢腿 + 勾脚，左右换 |
+| Kick Ball Change | 踢腿→踩球→换重心（三步） |
+| Kick & Slide | 踢 + 滑步 |
+| Happy Feet | 快乐脚：脚尖/脚跟快速交替跳 |
+| Heel Toe Twist | 脚跟脚尖扭转（Heel-toe） |
+| Party Machine / SpongeBob | 提膝 + 侧向伸腿 + 跳 |
+| The Wop | 下巴引领下压 + 回弹摆臂 |
+| Reebok | 上提肩臂做“拉衣服”的动作 |
+| Shamrock | 侧步 + 转体 + 并脚小跳 |
+| Wu-Tang | 双手轮流斜上举、交叉、收臂 |
+| Robocop | 机械战警：一手向上拉、一手肘侧伸，身体侧移 |
+| Monkestry（Monastery） | 小步 + 膝盖内扣，手随腿画圈 |
+| Smurf / Prep / The Guess / Leo Walk / Camel Walk | 可归为“走步类” |
+
+### 1.3 New School（90 年代–2010s，社交媒体带火的招牌动作）
+
+| 动作 | 中文/要点 |
+| --- | --- |
+| C-Walk | C 字步：脚踝交错的快速脚步 |
+| Harlem Shake | 哈林摇：肩部前后大摆 |
+| Dougie | 道吉：手臂划圈 + 点脚换重心 |
+| Floss | 牙线：双臂前后摆 + 胯反向摆 |
+| Milly Rock | 米莉摇滚：胯左右晃 + 手臂上下摆 |
+| Stanky Legg | 抖腿：单腿抬起抖动 |
+| Cat Daddy | 弯腰抖胯 + 手扶膝 |
+| Nae Nae / Ney Ney | 单手举起摇摆 + 侧步 |
+| Whip / Whip Nae Nae | 甩臂 + 步伐 |
+| Dab | 单臂斜上 + 另一臂横挡面前 |
+| Shoot / Hit Dem Folks | 投篮式比划 |
+| The Woah | 双手交替向前推 |
+| Chicken Noodle Soup | 点脚 + 手腕转动 |
+| Dab / Dougie / Whip 等属于“编舞短视频爆款”，辨识度高 |
+
+### 1.4 Popping / Locking / Tutting / Waving（机械感，适合冲“激情 / 卡点”）
+
+| 动作 | 要点 |
+| --- | --- |
+| Pop / Hit | 肌肉瞬间收紧的“爆点” |
+| Ticking | 快速顿点（机器人抖动） |
+| Robot / Animation | 机械人式停顿动作 |
+| Tutting | 手臂 90° 几何造型（埃及手） |
+| Arm Wave | 手臂波浪（从肩传到指尖） |
+| Lock | 锁定：手臂突然定住 |
+| Point / Scooby Doo / Which-a-way | Locking 指向类 |
+| Wrist rolls | 手腕旋转 |
+| Poping Wave combo | Pop + Wave 组合 |
+
+### 1.5 下地 / 地面 / 旋转（可选，进阶，激情歌的“炸点”）
+
+| 动作 | 要点 |
+| --- | --- |
+| 6-step（六步） | 经典下地脚步 |
+| CC step / 4-step / Zulu spin | 下地变体 |
+| Baby Freeze / Chair Freeze | 冻结定格 |
+| Knee Slide / Knee Spin | 跪滑 / 跪转 |
+| Windmill（大风车）/ Backspin（背旋） | 高难power move（风险高，谨慎） |
+| Spin / Turn | 转身（360° / 180°） |
+| Moonwalk / Slide | 滑步（太空步） |
+
+### 1.6 编舞常用连接 / 阵型步（方便做“衔接”）
+
+| 动作 | 要点 |
+| --- | --- |
+| Step Touch / V-step / Box Step / L-step | 基础方步 / 侧点步 |
+| Grapevine（交叉步） | 侧交叉步 |
+| Side Lunge / Squat bounce | 侧弓步 / 蹲弹 |
+| Cross + Clap / High-five | 交叉拍手 / 击掌（双人互动） |
+| Turn + Point | 转身指天（收尾定格） |
+
+---
+
+## 2. 芭蕾 Ballet 动作词典（按训练逻辑分层）
+
+来源：ABT Ballet Dictionary、Australian Ballet Vocabulary、MasterClass 70 词表、Wikipedia Glossary of ballet、PMC 芭蕾术语表。
+
+### 2.1 姿态 / 方位 / 手位（所有动作的骨架）
+
+| 动作 | 中文/要点 |
+| --- | --- |
+| 一至五位（1st–5th position） | 脚的五个基本外开位置 |
+| En dehors / En dedans | 外旋 / 内旋 |
+| Croisé / Effacé / Écarté / Épaulement | 身体方位（交叉/敞开/分开；肩头方向） |
+| Bras bas（一位手）/ Port de bras | 手臂低位 / 手臂弧线运动（一到五位手） |
+| Cambré | 腰部前/后/侧弯 |
+| Arabesque（1st/2nd/3rd） | 单腿站立，另一腿向后伸直（90°） |
+| Attitude（devant / derrière） | 单腿站立，另一腿弯 90°（前/后） |
+| Penché（Arabesque penchée） | 阿拉贝斯克前倾，后腿高抬 |
+| Révérence | 行礼（屈膝 + 鞠躬 + 手臂展开） |
+
+### 2.2 把杆基础（battements & ronds —— 单腿技术的全部零件）
+
+| 动作 | 中文/要点 |
+| --- | --- |
+| Demi-plié / Grand plié | 半蹲 / 大蹲（膝外开对脚尖） |
+| Battement tendu（擦地） | 脚贴地擦出→收回（前/旁/后） |
+| Battement dégagé / jeté | 小踢腿（离地 25°/45°） |
+| Grand battement | 大踢腿（90°+） |
+| Battement frappé | 击打式踢腿（从脚踝快速弹出） |
+| Battement fondu | 支撑腿下沉同时工作腿伸出 |
+| Petit battement | 小腿在支撑腿前后快速拍打 |
+| Rond de jambe（à terre / en l'air） | 划圈（地面/空中，内外） |
+| Développé | 吸腿到膝再慢慢伸直（45°/90°） |
+| Relevé | 起踵（半脚尖/足尖） |
+| Retiré / Passé | 吸腿（脚贴支撑膝） |
+| Cou-de-pied | 脚背贴在支撑脚踝处 |
+
+### 2.3 流动连接步（linking —— 单元之间的“胶水”）
+
+| 动作 | 要点 |
+| --- | --- |
+| Glissade | 滑步（擦出→跳并） |
+| Chassé | 追步（前脚滑出，后脚跟上） |
+| Pas de bourrée | 三步换位（后-旁-前） |
+| Coupé | 切步（换支撑脚） |
+| Tombé | 落步（重心前移） |
+| Échappé | 打开：一位蹲→二位/四位 |
+| Changement de pieds | 五位换脚跳 |
+| Pas couru | 小跑步（为大跳蓄力） |
+| Balancé / Waltz step | 三拍摇摆步 |
+| Temps lié | 连贯转移重心 |
+
+### 2.4 跳跃 / 击腿（Allegro —— 轻盈、欢快，适合快歌）
+
+| 动作 | 要点 |
+| --- | --- |
+| Petit jeté | 小跳（单脚到单脚） |
+| Grand jeté | 大跳（空中劈叉） |
+| Assemblé | 并合跳（单脚起双脚落） |
+| Sissonne（ouverte / fermée） | 分腿跳 |
+| Brisé | 破碎跳（空中击腿） |
+| Cabriole | 击腿跳（小腿相击） |
+| Ballonné / Ballotté | 球样弹跳 / 摇摆跳 |
+| Pas de chat | 猫跳（双脚依次收） |
+| Saut de chat | 猫式大跳 |
+| Entrechat（quatre/trois） | 空中交叉击腿 |
+| Grand échappé | 大二位换位跳 |
+| Tour jeté / Grand jeté en tournant | 转身大跳 |
+
+### 2.5 旋转（Turns —— 视觉中心，适合高潮段）
+
+| 动作 | 要点 |
+| --- | --- |
+| Pirouette（en dehors / en dedans） | 单腿转（吸腿 retiré） |
+| Piqué turn / Piqué arabesque | 上步立脚尖转 / 上步成阿拉贝斯克 |
+| Chaînés（déboulés） | 链式转（双脚快速交替） |
+| Fouetté（rond de jambe en tournant） | 鞭转（甩腿给动力） |
+| Soutenu / Détourné | 收脚转 / 反向转 |
+| Attitude turn | 阿蒂迪德转 |
+| À la seconde turn | 旁腿 90° 转 |
+| Tour en l'air | 空中直体转 |
+
+### 2.6 表演性 / 双人（舞台感）
+
+| 动作 | 要点 |
+| --- | --- |
+| Adage / Adagio | 慢板控制组合 |
+| Promenade | 被扶着慢慢转圈展示姿态 |
+| Pas de deux | 双人舞（扶举、托举、同步行礼） |
+| Reverence | 谢幕行礼 |
+
+---
+
+## 3. 额度有限时的「动作采集分镜」（建议）
+
+原则：**每个舞种先做深、不做宽**。每段 15 秒放 5–6 个动作，每个动作 2.2–2.6 秒（留着陆/过渡），动作之间用同一律动连接（街舞是 bounce，芭蕾是 plié+port de bras），这样切出来的单元首尾姿态互相接近、容易接。
+
+### 3.1 街舞 Hip-hop（已有 A → 再做 B/C/D，必要时 E）
+
+| 编号 | 时长 | 动作顺序（每段 5–6 个） | 覆盖能力 |
+| --- | --- | --- | --- |
+| A `duo-hiphop`（已有） | 10s | bounce → rock → arm wave → 指天 → 侧弓步 → 击掌 → 转身 | 律动 + 基础站姿 |
+| **B** | 15s | Running Man → Cabbage Patch → Roger Rabbit → Kick Ball Change → Happy Feet → Smurf | Old School 脚步经典 |
+| **C** | 15s | Harlem Shake → Dougie → Floss → Milly Rock → Stanky Legg → Nae Nae | New School 爆款编舞 |
+| **D** | 15s | Robot/Robocop → Pop（爆点）→ Ticking → Tutting 几何手势 → Arm Wave → Lock 定格 | Popping/Locking 机械卡点（最“激情”） |
+| E（可选） | 15s | C-Walk → 6-step → CC step → Baby Freeze → Knee Spin → 起身转身 | 下地 / 旋转 炸场 |
+
+### 3.2 芭蕾 Ballet（已有 A → 再做 B/C/D，必要时 E）
+
+| 编号 | 时长 | 动作顺序（每段 5–6 个） | 覆盖能力 |
+| --- | --- | --- | --- |
+| A `duo-ballet`（已有） | 10s | plié 行礼 → port de bras → relevé 旋转 → arabesque → 双臂高举 | 姿态 + 基础 |
+| **B** | 15s | demi-plié → battement tendu（前/旁/后）→ battement jeté → rond de jambe → développé → grand battement | 把杆单腿全套 |
+| **C** | 15s | chassé → glissade → pas de bourrée → échappé → changement de pieds → sissonne | 流动连接 + 小跳 |
+| **D** | 15s | pirouette → chaînés → piqué arabesque → attitude → fouetté → grand jeté | 旋转 + 大跳（高潮） |
+| E（可选） | 15s | cambré → penché → pas de chat → assemblé → port de bras 五位手 → révérence | 表演性 / 谢幕 |
+
+### 3.3 提示词模板（直接粘到豆包「AI 创作 → 视频」或即梦）
+
+**通用设定段**（每次都带上）：
+
+> 画面是参考图里两位 Q 版卡通角色并肩站在同一间明亮浅灰白影棚里：左侧蓝色头发、戴浅蓝耳机、蓝色连帽卫衣、白色长裤的吉祥物；右侧银白色头盔、深蓝卫衣配青绿色滚边、青绿色耳罩、深色长裤的机器人角色。两者全程保持与参考图完全一致的头部造型、服装配色和比例，全身入镜，脚不超出画面，固定正面平视机位不移动；背景是纯净浅灰白影棚、淡淡倒影，无其他人物、无文字、无 logo、无水印。16:9 横屏。
+
+**街舞 B 段（15s）**：
+
+> 【通用设定段】两人跟着强劲街舞节拍（约 120 BPM）同步跳 Hip-hop Old School 动作，每个动作约 2.5 秒、动作之间用膝盖弹动 bounce 自然衔接：1) Running Man 跑步人——原地交替抬膝，双臂像拉绳一样前后摆动；2) Cabbage Patch 卷心菜——双臂在胸前画大圆，胯部反方向左右摆；3) Roger Rabbit 兔子——单脚向后交叉点地、加弹跳，左右换脚；4) Kick Ball Change 踢-踩-换——右腿前踢后踩半步换重心，再来左腿；5) Happy Feet 快乐脚——双脚脚尖脚跟快速交替原地小跳，双臂放松摆动；6) Smurf 蓝精灵——双膝下压身体前倾，双臂交替向前游动。动作干净有力、滑稽可爱，节拍清晰。
+
+**街舞 C 段（15s）**：
+
+> 【通用设定段】两人跟着流行街舞节拍同步跳社交媒体爆款 Hip-hop 动作，每个动作约 2.5 秒、衔接用 bounce：1) Harlem Shake 哈林摇——双肩大幅前后摆动；2) Dougie 道吉——手臂在身前划圈并左右点脚；3) Floss 牙线——双臂同时向前后甩动，胯部反方向摆；4) Milly Rock 米莉摇滚——胯左右晃，双臂上下交替摆；5) Stanky Legg 抖腿——单腿抬起抖动，另一腿站稳；6) Nae Nae——单手举起左右摇摆，侧步跟着摆。
+
+**街舞 D 段（15s，Popping 机械卡点）**：
+
+> 【通用设定段】两人表演 Popping / Locking 风格的机械卡点街舞，动作像被电流击中一样停顿，每个动作约 2.5 秒：1) Robot 机械人——身体一节一节地转动、定格；2) Pop 爆点——胸口和手臂肌肉瞬间收紧再放松；3) Ticking 顿点——头与手臂快速小抖动；4) Tutting 埃及手——双臂摆出 90° 几何框形；5) Arm Wave 手臂波浪——从肩传到指尖；6) Lock 锁定——双臂屈肘定住、弹一下再收。
+
+**芭蕾 B 段（15s，把杆）**：
+
+> 【通用设定段】两人跳双人芭蕾把杆练习组合，身姿挺拔、脚尖外开，每个动作约 2.5 秒：1) demi-plié 半蹲——膝盖外开下蹲再起；2) battement tendu 擦地——右脚贴地向前、旁、后擦出再收回；3) battement jeté 小踢腿——擦地踢起 45° 再收回；4) rond de jambe 划圈——脚尖贴地画半圆；5) développé 伸展——吸腿到膝再缓慢伸直抬起；6) grand battement 大踢腿——腿直着踢到 90° 以上再落下。
+
+**芭蕾 C 段（15s，流动连接）**：
+
+> 【通用设定段】两人跳双人芭蕾流动联接步，轻盈优雅，每个动作约 2.5 秒：1) chassé 追步——前脚滑出后脚跟上；2) glissade 滑步——擦地跳出并脚；3) pas de bourrée 三步换位——后-旁-前小步移动；4) échappé 打开——二位蹲跳起并打开再收；5) changement de pieds 换脚跳——五位跳起换脚；6) sissonne 分腿跳——双脚起跳单脚落地。
+
+**芭蕾 D 段（15s，旋转大跳）**：
+
+> 【通用设定段】两人跳双人芭蕾高潮段落，旋转与大跳，每个动作约 2.5 秒：1) pirouette 单腿转——吸腿立脚尖转一圈；2) chaînés 链式转——双脚快速交替小转；3) piqué arabesque——上步立脚尖成阿拉贝斯克；4) attitude 阿蒂迪德——单腿站立后腿弯举 90°；5) fouetté 鞭转——甩腿给力连续转；6) grand jeté 大跳——空中劈叉跳。
+
+---
+
+## 4. 采集之后的代码侧升级（Stage 10 待办）
+
+- 目前 `default: "auto"` 只做到「每个舞种挑一段 clip 播放」，单 clip 内 5 个 units 轮换；**跨 clip 组合**需要：
+  1. 客户端把同 `style` 的所有 clips 的 units 合并成「单元池」（每个 unit 记 `clipId` + `url` + `start/end` + `energy` + `p0/p1`）；
+  2. 选段时按 BPM 档位/能量过滤 + 姿态余弦相似度（p1→p0，可镜像）挑下一段；
+  3. 换 unit 时若 clip 不同则切 `<video>` 的 `src` 并 `currentTime = unit.start`。
+- 有了 3 段/舞种（约 15–18 个 units/舞种）后，一首歌的选段路径空间 ≈ 15×14×… 组合爆炸，且带 BPM 档位约束 → 不同歌序列基本不重复。
