@@ -37,8 +37,12 @@ function log(...args) {
 
 function originAllowed(origin) {
   if (!origin) return true; // curl / 同源
-  if (origin === "null") return true; // file:// 页面
+  if (origin === "null") return true; // file:// / 沙箱 iframe
+  // Web 版：http://127.0.0.1:<web 端口> 或 http://localhost:<端口>
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  // 桌面端（Electron）打包页面的自定义 scheme：实测是 dsh-app://app
+  if (/^dsh-app:\/\//i.test(origin)) return true;
+  // 其它自定义壳/内嵌页
   if (/^(app|file|dsh|electron|vscode-webview):/i.test(origin)) return true;
   return false;
 }
