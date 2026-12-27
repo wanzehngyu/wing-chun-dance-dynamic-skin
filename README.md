@@ -33,6 +33,7 @@ wing-chun-dance-dynamic-skin/
 - [x] 2026-12-27：Stage 2 纯前端版 —— `getDisplayMedia` 抓系统音频 → `AnalyserNode` → 64 对数频段
 - [x] 2026-12-27：装进 dsh web profile，`dsh web` 启动后在无头 Chrome 里确认 canvas / 按钮已挂载（见 `docs/stage1-screenshot.png`）
 - [x] 2026-12-27：Stage 2 原生版（macOS）—— `plugin/native/macos/wcds-audio.swift`（Core Audio process tap 抓系统输出 + AVAudioEngine 抓麦克风）→ 宿主 SSE 桥 `127.0.0.1:7891` → 客户端 canvas；免 Chrome 共享弹窗，网页端/桌面端通用（见 `docs/stage2-screenshot.png`）
+- [x] 2026-12-27：桌面端（Electron，DeepSeek Harness 0.4.0-rc.1）实测通过：装进 `~/.dsh/profiles/desktop`、免共享弹窗、系统输出与麦克风两路都能驱动频谱；修了一个跨源白名单问题（桌面端页面 scheme 是 `dsh-app://app`，之前被 403 挡掉）。见 `docs/stage2-desktop-screenshot.png`
 - [ ] Stage 2 原生版（Windows）—— WASAPI loopback helper
 - [ ] Stage 3 —— 本地音频指纹 + cue 规则（《咏春 DJ 版》→ 本地跳舞视频）
 
@@ -42,7 +43,11 @@ wing-chun-dance-dynamic-skin/
 
 ![Stage 2 原生频谱截图](docs/stage2-screenshot.png)
 
-> 截图 2：原生采集（Core Audio process tap）实时驱动频谱——播放一个 110Hz + 440Hz 的测试音，低频段和中频段同时亮起；右下角按钮显示 `🎚 音源：自动 · 🔊`。
+> 截图 2（网页版）：原生采集（Core Audio process tap）实时驱动频谱——播放一个 110Hz + 440Hz 的测试音，低频段和中频段同时亮起；右下角按钮显示 `🎚 音源：自动 · 🔊`。
+
+![Stage 2 桌面端截图](docs/stage2-desktop-screenshot.png)
+
+> 截图 3（桌面端 Electron）：同一个插件装进 `~/.dsh/profiles/desktop`，同样不需要屏幕共享弹窗，右下角按钮也是 `🎚 音源：自动 · 🔊`。
 
 ## 安装（本地）
 
@@ -60,6 +65,20 @@ dsh web
 2. 浏览器/桌面端页面加载客户端插件 `plugin/lib/client.js` → `new EventSource("http://127.0.0.1:7891/stream")` → 收到帧就画；连不上就退回 `getDisplayMedia`、再不行是演示频谱。
 3. 权限（首次）：macOS 会弹“录制系统音频 / 麦克风”，授权对象是启动 dsh 的那个 App（终端 / 桌面端 App）。拒绝的话对应音源只有 0，可在 系统设置→隐私与安全性 里补授权。
 
-> 桌面端（Electron）：同一套 Web UI + 同一套插件，把插件加到 desktop profile 即可（`dsh plugin --profile desktop add <path>`）；原生 helper 由桌面端宿主进程拉起，免屏幕共享弹窗的体验同样成立（首次同样要过 TCC 授权）。
+### 桌面端（Electron，DeepSeek Harness 0.4.0-rc.1）
+
+安装包：`https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg`（约 274MB）→ 拖进 `/Applications`。
+
+```bash
+# 1) 先打开一次桌面端 App（它会初始化 ~/.dsh/profiles/desktop），然后完全退出
+# 2) 用桌面端自带的内置 CLI 装插件（用的是 App 里那份 Electron Node，不是 npm 的 dsh）
+DSH_CLI="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+"$DSH_CLI" plugin --profile desktop add /Users/wanzhengyu/myclawd_app/wing-chun-dance-dynamic-skin/plugin
+# 3) 重新打开桌面端 App
+```
+
+- 桌面端页面来自自定义 scheme `dsh-app://app`，宿主音频桥的跨源白名单已经放行（`originAllowed()` 里的 `dsh-app://`）。
+- 桌面端会自己起宿主进程（Electron main），helper 由它 `spawn`；TCC 弹窗归属 “DeepSeek Harness”（首次会弹“访问麦克风”；系统音频 tap 能直接用，Info.plist 里已有 `NSAudioCaptureUsageDescription`）。
+- 端口冲突提醒：`127.0.0.1:7891` 只能被一个桥占用。dsh web 和桌面端**不要同时开**（后开的那个会自动换到 7892…，但客户端写死 7891，会连到先开的那个）。
 
 GitHub: <https://github.com/wanzehngyu/wing-chun-dance-dynamic-skin>
