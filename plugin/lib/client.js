@@ -265,6 +265,8 @@ window.__ModuleLoader__.load({
             S.danceCurrent = d;
             if (d.songId && d.songId !== "manual") {
               setStatus("🎵 识别到《" + (d.songTitle || d.songId) + "》→ 背景舞步换成「" + (d.title || d.id) + "」");
+            } else if (d.fallback && d.style) {
+              setStatus("🥁 按歌曲节拍分档 → 背景舞步换成「" + (d.title || d.id) + "」");
             }
           } else if (d.type === "stop") {
             S.danceCurrent = null;

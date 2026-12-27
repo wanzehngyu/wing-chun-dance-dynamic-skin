@@ -7,7 +7,8 @@
  * 没绑定过的歌：宿主按 dance.json 的 default（某段舞 id，或默认 "rotate"）兜底 —— rotate 时每次换歌自动轮换下一段。
  *
  * 用法（在项目根目录）：
- *   node plugin/tools/wcds-dance.mjs add --video <舞步片段.mp4> [--id <id>] [--title "名字"] [--opacity 0.16] [--no-units]
+ *   node plugin/tools/wcds-dance.mjs add --video <舞步片段.mp4> [--id <id>] [--title "名字"] [--opacity 0.16] [--style hiphop|ballet] [--no-units]
+ *     （--style：舞种标签；清单 default 设为 "auto" 时，宿主按实时 BPM 分档挑同舞种的片段：≥120 → hiphop，≤100 → ballet，中间档保持当前）
  *   node plugin/tools/wcds-dance.mjs analyze [--id <舞段id>]   # （重新）把舞段视频切成动作单元 units（add 时默认自动做）
  *   node plugin/tools/wcds-dance.mjs bind --song <歌.mp3> --dance <舞段id> [--id <songId>] [--title "歌名"] [--threshold 0.72]
  *   node plugin/tools/wcds-dance.mjs unbind --song <songId>
@@ -189,8 +190,10 @@ function cmdAdd(args) {
   const id = typeof args.id === "string" ? args.id : path.basename(videoPath, path.extname(videoPath));
   const title = typeof args.title === "string" ? args.title : id;
   const opacity = Number(args.opacity) > 0 ? Number(args.opacity) : 0.16;
+  const style = typeof args.style === "string" ? args.style : "";
   const manifest = readManifest(dir);
   const entry = { id, title, file: videoPath, opacity };
+  if (style) entry.style = style; // Stage 9：舞种（hiphop / ballet …），default:"auto" 时宿主按歌曲 BPM 分档挑同舞种的片段
   if (!args["no-units"]) {
     const units = analyzeUnits(videoPath);
     if (units && units.length > 1) {
@@ -264,12 +267,15 @@ function cmdDefault(args) {
   const m = readManifest(dir);
   if (args.id === undefined) { console.log("兜底(default) = " + m.default); return; }
   const v = String(args.id);
-  if (v !== "rotate" && !m.dances.find((d) => d.id === v)) {
-    throw new Error("舞段 id 不存在：" + v + "（或用 rotate 表示未知歌自动轮换）");
+  if (v !== "rotate" && v !== "auto" && v !== "rig" && !m.dances.find((d) => d.id === v)) {
+    throw new Error("舞段 id 不存在：" + v + "（或用 rotate=未知歌轮换 / auto=按 BPM 分档挑舞种 / rig=程序化骨骼舞）");
   }
   m.default = v;
   writeManifest(dir, m);
-  console.log("✔ 兜底(default) 设为：" + v + (v === "rotate" ? "（识别不到的歌每次换歌自动轮换下一段舞）" : ""));
+  const hint = v === "rotate" ? "（识别不到的歌每次换歌自动轮换下一段舞）"
+    : v === "auto" ? "（未知歌按实时 BPM 分档：≥120 挑 style=hiphop 的舞段，≤100 挑 style=ballet 的舞段）"
+    : v === "rig" ? "（交给客户端程序化骨骼舞）" : "";
+  console.log("✔ 兜底(default) 设为：" + v + hint);
 }
 
 function cmdList(args) {

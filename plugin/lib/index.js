@@ -140,6 +140,7 @@ export function apply(ctx) {
     let danceActive = null; // { dance, title, url, opacity, songId, songTitle, fallback, since }
     let fallbackArmed = false;
     let rotateIdx = 0;
+    let styleRotateIdx = 0; // Stage 9：同舞种多段素材时的轮换指针
     let lastDanceId = null; // 上一段放过的舞（兜底轮换时避开它，保证换歌换舞步）
     let lastLoudAt = 0;
     const danceSongRuntime = new Map(); // songId -> { hit, cooldownUntil }
@@ -371,6 +372,7 @@ export function apply(ctx) {
             id,
             title: c.title || id,
             opacity: Number(c.opacity) > 0 ? Number(c.opacity) : 0.16,
+            style: c.style ? String(c.style) : "",
             file,
             units,
             url: "http://127.0.0.1:" + state.port + "/dance/" + encodeURIComponent(id) + "?v=" + v,
@@ -400,7 +402,7 @@ export function apply(ctx) {
       }
       danceSongs = songsList;
       danceDefault = typeof manifest.default === "string" && manifest.default ? manifest.default : "rotate";
-      state.dances = dances.map((d) => ({ id: d.id, title: d.title, opacity: d.opacity, url: d.url, units: d.units }));
+      state.dances = dances.map((d) => ({ id: d.id, title: d.title, opacity: d.opacity, style: d.style, url: d.url, units: d.units }));
       state.danceSongs = danceSongs.map((s) => ({ id: s.id, title: s.title, dance: s.dance, threshold: s.threshold }));
       danceSongRuntime.clear();
       activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false;
@@ -408,10 +410,46 @@ export function apply(ctx) {
       log("dances loaded:", dances.map((d) => d.id).join(", ") || "(none)",
         "| songs:", danceSongs.map((s) => s.id + "->" + s.dance).join(", ") || "(none)", "from", DANCE_DIR);
     }
+    /**
+     * Stage 9：按实时 BPM 判定舞种（与客户端 rigPickStyle 同一套分档 + 滞回）：
+     *   ≥120 → hiphop；≤100 → ballet；100–120 或还没测准 → 维持当前舞种（curStyle，可为空）。
+     */
+    function tempoStyle(curStyle) {
+      const t = state.tempo;
+      if (!(t && t.active && t.conf >= 0.45 && t.bpm > 0)) return curStyle || "";
+      if (t.bpm >= 120) return "hiphop";
+      if (t.bpm <= 100) return "ballet";
+      return curStyle || "";
+    }
+    /** 在带 style 的舞段里挑一段属于 style 的（多段时避开 prevId 轮换）；没有就返回 null。 */
+    function pickStyleDance(style, prevId) {
+      if (!style) return null;
+      const cands = dances.filter((d) => d.style === style);
+      if (!cands.length) return null;
+      for (let i = 0; i < cands.length; i++) {
+        const d = cands[(styleRotateIdx + i) % cands.length];
+        if (d.id !== prevId) { styleRotateIdx = (styleRotateIdx + i + 1) % cands.length; return d; }
+      }
+      return cands[0];
+    }
     function pickFallbackDance(prevId) {
       if (danceDefault === "rig") return null; // 默认交给客户端的程序化双人骨骼舞（/moves 动作库），不再下放兜底视频
       if (!dances.length) return null;
-      if (danceDefault && danceDefault !== "rotate") {
+      if (danceDefault === "auto") {
+        // 按舞种选：当前已放的是带 style 的舞段时以它的舞种作为滞回基准
+        const prev = prevId ? dances.find((x) => x.id === prevId) : null;
+        const want = tempoStyle(prev && prev.style);
+        const d = pickStyleDance(want, prevId);
+        if (d) return d;
+        // 舞种还没判定（BPM 未测准）：先保持上一段带 style 的舞段，等 BPM 测准后再切；没有才在带 style 的舞段里轮换
+        const styled = dances.filter((x) => x.style);
+        if (styled.length) {
+          if (prev && prev.style) return prev;
+          const pick = styled[styleRotateIdx % styled.length];
+          styleRotateIdx = (styleRotateIdx + 1) % styled.length;
+          return pick;
+        }
+      } else if (danceDefault && danceDefault !== "rotate") {
         const d = dances.find((x) => x.id === danceDefault);
         if (d) return d;
       }
@@ -422,8 +460,10 @@ export function apply(ctx) {
       return dances[0];
     }
     function dancePlayPayload(d) {
+      const clip = dances.find((x) => x.id === d.dance);
       return {
         type: "play", id: d.dance, title: d.title, url: d.url, opacity: d.opacity, units: d.units || [],
+        style: (clip && clip.style) || "",
         songId: d.songId, songTitle: d.songTitle, fallback: !!d.fallback, since: d.since,
       };
     }
@@ -433,12 +473,14 @@ export function apply(ctx) {
       if (danceActive && danceActive.dance === clip.id && danceActive.songId === (meta.songId || null)) return;
       danceActive = {
         dance: clip.id, title: clip.title, url: clip.url, opacity: clip.opacity, units: clip.units || [],
+        style: clip.style || "",
         songId: meta.songId || null, songTitle: meta.title || "", fallback: !!meta.fallback, since: Date.now(),
       };
       state.danceActive = danceActive;
       lastDanceId = clip.id;
       broadcastEvent("dance", dancePlayPayload(danceActive));
-      log("dance PLAY:", clip.id, meta.songId ? "song=" + meta.songId : (meta.fallback ? "fallback" : "manual"));
+      log("dance PLAY:", clip.id, meta.songId ? "song=" + meta.songId : (meta.fallback ? "fallback" : "manual"),
+        clip.style ? "style=" + clip.style : "");
     }
     function clearDance(reason) {
       if (!danceActive) return;
@@ -503,6 +545,14 @@ export function apply(ctx) {
           fallbackArmed = true;
           const clip = pickFallbackDance(lastDanceId);
           if (clip) showDanceClip(clip.id, { songId: null, title: "", fallback: true });
+        } else if (danceDefault === "auto") {
+          // Stage 9：播放途中歌曲节拍换档（慢歌 → 快歌，或测准了 BPM）→ 换成对应舞种的舞段
+          const cur = danceActive ? dances.find((d) => d.id === danceActive.dance) : null;
+          const want = tempoStyle(cur && cur.style);
+          if (want && (!cur || cur.style !== want)) {
+            const clip = pickStyleDance(want, cur && cur.id);
+            if (clip) showDanceClip(clip.id, { songId: null, title: "", fallback: true });
+          }
         }
       } else {
         fallbackArmed = false;
