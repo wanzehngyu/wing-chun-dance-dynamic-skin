@@ -215,6 +215,7 @@
 | **B** | 15s | Running Man → Cabbage Patch → Roger Rabbit → Kick Ball Change → Happy Feet → Smurf | Old School 脚步经典 |
 | ~~B~~ ✅ 已生成 `duo-hiphop-b`（10s，即梦 Seedance 1.0 Fast，5 units） | 10s | Running Man → Cabbage Patch → Roger Rabbit → Kick Ball Change → Happy Feet（原计划 6 个动作含 Smurf，10s 版略去） | Old School 脚步经典 |
 | **C** | 15s | Harlem Shake → Dougie → Floss → Milly Rock → Stanky Legg → Nae Nae | New School 爆款编舞 |
+| ~~C~~ ✅ 已生成 `duo-hiphop-c`（10s，豆包 Seedance 2.0，5 units） | 10s | Harlem Shake → Dougie → Floss → Milly Rock（10s 版 4 个动作） | New School 爆款编舞 |
 | **D** | 15s | Robot/Robocop → Pop（爆点）→ Ticking → Tutting 几何手势 → Arm Wave → Lock 定格 | Popping/Locking 机械卡点（最“激情”） |
 | E（可选） | 15s | C-Walk → 6-step → CC step → Baby Freeze → Knee Spin → 起身转身 | 下地 / 旋转 炸场 |
 

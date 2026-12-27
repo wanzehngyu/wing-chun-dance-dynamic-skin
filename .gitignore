@@ -12,3 +12,4 @@ plugin/native/macos/bin/
 /视频节点_*.mp4
 # 用户提供的卡通角色原图（9MB×2；裁好的参考图在 docs/ref-*-mascot.png，程序化渲染代码不依赖原图）
 /人物跳舞素材/
+/豆包动作视频/
