@@ -361,7 +361,12 @@ export function apply(ctx) {
           let v = 0; try { v = Math.floor(fs.statSync(file).mtimeMs); } catch {}
           const units = Array.isArray(c.units) ? c.units
             .filter((u) => u && Number(u.end) > Number(u.start))
-            .map((u) => ({ start: Number(u.start), end: Number(u.end), energy: Number(u.energy) || 0 })) : [];
+            .map((u) => {
+              const o = { start: Number(u.start), end: Number(u.end), energy: Number(u.energy) || 0 };
+              if (Array.isArray(u.p0) && u.p0.length) o.p0 = u.p0;
+              if (Array.isArray(u.p1) && u.p1.length) o.p1 = u.p1;
+              return o;
+            }) : [];
           list.push({
             id,
             title: c.title || id,

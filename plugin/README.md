@@ -45,6 +45,7 @@ dsh web
 - [x] Stage 4 实时节拍：`tempo.js` 实时 BPM/拍点 → SSE `event: tempo`（拍点脉动已按反馈去掉，避免整页闪烁；事件仍在，供以后使用）
 - [x] Stage 5 歌 → 舞段：同一素材的不同舞步片段 + 歌曲指纹绑定（`wcds-dance.mjs add/bind`）→ 宿主指纹命中发 SSE `event: dance` → 客户端 `#wcds-dance` 淡背景换舞段；未绑定歌兜底轮换（`default` 或默认 `rotate`）、停歌淡出、看门狗收敛（`~/.dsh/wcds-dance/dance.json`，`/dance/<id>` 流式播放）
 - [x] Stage 6 动作单元编排：`wcds-dance.mjs analyze` 抽帧算运动曲线、DP 在动作低谷把一段视频切成 5 个动作单元（带 energy 0–1）；客户端按歌曲 BPM 分 high（≥120）/ mid / low（≤100）档，high 挑 energy≥0.45 的单元、low 挑 energy≤0.6 的单元，洗牌轮播 + 每轮镜像 + 速率 `clamp(bpm/118, 0.82, 1.3)`；换段检查挂 rAF + `timeupdate`，另加 150ms 后台定时器（窗口被遮挡/rAF 被节流也能工作）。实测：148 BPM → high 档 + 1.23× + 镜像；92 BPM → low 档 + 0.82×
+- [x] Stage 7 姿态衔接 + 踩拍：`analyze` 细粒度（0.8–2.4s）+ 首尾姿态描述子 `p0/p1`（16×9 灰度格子，144 维零均值单位向量）；客户端 `pickNextUnit` 余弦相似度选段（含镜像判断）、`unitRate` 速率按整拍量化、60–320ms 内等到拍点再切（rAF + `timeupdate` + 150ms 定时器）；宿主透传 `p0/p1`。真实剪影素材 `women-shadow`（17s+4s 拼 21s，10 单元）实测通过
 - [ ] Stage 2（原生版 · Windows）：WASAPI loopback helper（本机无法测试，待有 Windows 环境）
 
 ## 已知限制

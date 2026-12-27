@@ -70,7 +70,7 @@ window.__ModuleLoader__.load({
       danceBaseOpacity: 0.16,
       danceFadeTimer: 0,
       dancePlayTryAt: 0,
-      danceSeq: null,      // 动作单元编排状态：{ clipId, units, tier, queue, lastUnit, unit, rate, pass }
+      danceSeq: null,      // 动作单元编排状态：{ clipId, units, tier, lastUnit, prevUnit, idx, unit, rate, flip, pending }
       danceTicker: 0,      // 后台定时器（rAF 停摆时接管跳舞层淡入淡出/换段）
       lastPaintAt: 0,      // 上次 rAF paint 的时间戳
       status: "",
@@ -342,9 +342,22 @@ window.__ModuleLoader__.load({
       }, 900);
     }
 
-    // ---- 跳舞编排（Stage 6 打磨）：一个舞段视频切成若干「动作单元」，按歌曲气质选单元、洗牌轮播 ----
-    // 激烈的歌（BPM 快）→ 只挑运动量大的动作单元 + 播放略快（最多 1.3x）；舒缓的歌 → 只挑安静的单元 + 略慢；
-    // 每一轮牌堆洗牌、轮与轮之间左右镜像，同一首歌尽量不连续重复同一动作。没有 units 的老素材就退回整段循环。
+    // ---- 跳舞编排（Stage 7）：细粒度动作单元 + 姿态衔接 + 踩拍切段 ----
+    // 每个动作单元带能量 energy 和首/尾姿态描述子 p0/p1（16×9 灰度格子向量的余弦相似度，剪影里≈姿态+站位）。
+    // 换段时：按歌曲 BPM 分档（high≥120 / mid / low≤100）过滤能量 → 在候选里挑「起点姿态最接近当前结束姿态」的下一段
+    //（允许左右镜像来提升匹配）→ 播放速率量化为整数拍，让切点落在拍子上；换到下一段时如果快接近拍点就等到拍点再切。
+    // 没有 units 的老素材退回整段循环。
+    var POSE_COLS = 16, POSE_ROWS = 9;
+    function poseFlip(p) {
+      var o = new Array(p.length);
+      for (var r = 0; r < POSE_ROWS; r++) for (var c = 0; c < POSE_COLS; c++) o[r * POSE_COLS + c] = p[r * POSE_COLS + (POSE_COLS - 1 - c)];
+      return o;
+    }
+    function poseDot(a, b) {
+      if (!a || !b || a.length !== b.length) return -2;
+      var s = 0; for (var i = 0; i < a.length; i++) s += a[i] * b[i];
+      return s;
+    }
     function songTier() {
       var t = S.tempo;
       if (!t || !t.active || !(t.conf >= 0.45) || !(t.bpm > 0)) return "mid";
@@ -357,47 +370,106 @@ window.__ModuleLoader__.load({
       if (!t || !t.active || !(t.conf >= 0.45) || !(t.bpm > 0)) return 1;
       return Math.max(0.82, Math.min(1.3, t.bpm / 118));
     }
-    function shuffledDeck(units, tier, lastUnit) {
+    function tierPool(units, tier) {
       var all = [];
       for (var i = 0; i < units.length; i++) all.push(i);
+      if (units.length < 3) return all;
       var pick = all;
-      if (units.length >= 3) {
-        if (tier === "high") pick = all.filter(function (i) { return units[i].energy >= 0.45; });
-        else if (tier === "low") pick = all.filter(function (i) { return units[i].energy <= 0.6; });
-        if (pick.length < 2) pick = all;
+      if (tier === "high") pick = all.filter(function (i) { return units[i].energy >= 0.45; });
+      else if (tier === "low") pick = all.filter(function (i) { return units[i].energy <= 0.6; });
+      return pick.length >= 2 ? pick : all;
+    }
+    /** 给「当前结束姿态」挑最搭的下一段（含镜像判断）。返回 { idx, flip, score }。 */
+    function pickNextUnit(seq) {
+      var units = seq.units;
+      var pool = tierPool(units, seq.tier);
+      var cur = (seq.idx >= 0 && units[seq.idx] && units[seq.idx].p1) ? units[seq.idx].p1 : null;
+      var endPose = cur ? (seq.flip ? poseFlip(cur) : cur) : null;
+      var scored = [];
+      for (var k = 0; k < pool.length; k++) {
+        var i = pool[k];
+        if (i === seq.lastUnit) continue;                        // 不与上一段重复
+        if (i === seq.prevUnit && pool.length > 2) continue;     // 也尽量避开上上段
+        var u = units[i], score = Math.random() * 0.05, flip = false;
+        if (endPose && u.p0 && u.p0.length === endPose.length) {
+          var a = poseDot(endPose, u.p0);
+          var b = poseDot(endPose, poseFlip(u.p0));
+          if (b > a + 0.02) { score = b; flip = true; } else score = a;
+          score += Math.random() * 0.025;                        // 小抖动量，避免每次走同一条路线
+        }
+        scored.push({ idx: i, flip: flip, score: score });
       }
-      pick = pick.slice();
-      for (var j = pick.length - 1; j > 0; j--) { var k = Math.floor(Math.random() * (j + 1)); var tmp = pick[j]; pick[j] = pick[k]; pick[k] = tmp; }
-      if (pick.length > 1 && pick[0] === lastUnit) { var sw = pick[0]; pick[0] = pick[1]; pick[1] = sw; }
-      return pick;
+      if (!scored.length) scored.push({ idx: seq.lastUnit, flip: false, score: -1 });
+      scored.sort(function (x, y) { return y.score - x.score; });
+      if (scored.length > 1 && scored[0].score - scored[1].score < 0.02 && Math.random() < 0.5) return scored[1];
+      return scored[0];
+    }
+    /** 把速率量化到「整拍」：让这段动作正好占整数拍，切点就自然落在拍子上（超出 0.8–1.32 范围则不锁拍）。 */
+    function unitRate(dur) {
+      var base = songRate(), t = S.tempo;
+      if (t && t.active && t.conf >= 0.45 && t.bpm > 0 && dur > 0.2) {
+        var beatSec = 60 / t.bpm;
+        var beats = Math.max(1, Math.round(dur / (beatSec * base)));
+        var r = dur / (beats * beatSec);
+        if (r >= 0.8 && r <= 1.32) return r;
+      }
+      return base;
+    }
+    /** 距离下一个拍点还有多少毫秒（tempo 快照每 0.5s 才更新一次，这里按 at 时间戳折算到“现在”）。 */
+    function msToNextBeat() {
+      var t = S.tempo;
+      if (!t || !t.active || !(t.conf >= 0.45) || !(t.bpm > 0) || !(t.nextBeatInMs > 0)) return 0;
+      var beatMs = 60000 / t.bpm;
+      var elapsed = Math.max(0, Date.now() - (t.at || Date.now()));
+      var d = (t.nextBeatInMs - elapsed) % beatMs;
+      if (d < 0) d += beatMs;
+      return d;
     }
     function startDanceSeq(d) {
       var v = ensureDanceVideo();
-      S.danceSeq = { clipId: d.id, units: d.units, tier: null, queue: [], lastUnit: -1, unit: null, rate: 1, pass: 0 };
+      S.danceSeq = { clipId: d.id, units: d.units, tier: null, lastUnit: -1, prevUnit: -1, idx: -1, unit: null, rate: 1, flip: false, pending: null };
       v.loop = false;
       advanceDanceUnit(true);
+    }
+    function applyDanceUnit(idx, flip, rate) {
+      var v = S.danceEl, seq = S.danceSeq;
+      if (!v || !seq || !seq.units[idx]) return;
+      var u = seq.units[idx];
+      seq.prevUnit = seq.lastUnit; seq.lastUnit = idx; seq.idx = idx; seq.unit = u;
+      seq.flip = !!flip; seq.rate = rate; seq.pending = null;
+      try { v.currentTime = u.start; } catch (e) {}
+      try { v.playbackRate = rate; } catch (e) {}
+      try { v.style.transform = flip ? "scaleX(-1)" : ""; } catch (e) {}
+      if (v.paused) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
     }
     function advanceDanceUnit(reset) {
       var v = S.danceEl, seq = S.danceSeq;
       if (!v || !seq || !seq.units || !seq.units.length) return;
       var tier = songTier();
-      if (reset || tier !== seq.tier || !seq.queue.length) {
-        seq.tier = tier;
-        seq.queue = shuffledDeck(seq.units, tier, seq.lastUnit);
-        seq.pass += 1;
+      if (reset || tier !== seq.tier) { seq.tier = tier; seq.prevUnit = -1; }
+      var pick = pickNextUnit(seq);
+      var u = seq.units[pick.idx];
+      var rate = unitRate(u.end - u.start);
+      var nb = msToNextBeat();
+      if (nb > 60 && nb <= 320) {
+        // 踩拍：先在当前段末尾定格（≤0.4s），等到下一个拍点再切入下一段
+        try { v.pause(); } catch (e) {}
+        seq.pending = { idx: pick.idx, flip: pick.flip, rate: rate, at: Date.now() + nb };
+      } else {
+        applyDanceUnit(pick.idx, pick.flip, rate);
       }
-      var idx = seq.queue.shift();
-      if (idx === undefined || !seq.units[idx]) return;
-      var u = seq.units[idx];
-      seq.lastUnit = idx; seq.unit = u; seq.rate = songRate();
-      try { v.currentTime = u.start; } catch (e) {}
-      try { v.playbackRate = seq.rate; } catch (e) {}
-      try { v.style.transform = (seq.pass % 2 === 0) ? "scaleX(-1)" : ""; } catch (e) {}
-      if (v.paused) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
     }
     function seqTick() {
       var seq = S.danceSeq, v = S.danceEl;
-      if (!seq || !seq.unit || !v || !S.danceVisible || S.cue || v.readyState < 2) return;
+      if (!seq || !v || !S.danceVisible || S.cue || v.readyState < 2) return;
+      if (seq.pending) {
+        if (Date.now() >= seq.pending.at || Date.now() - (seq.pending.at - 450) > 1200) {
+          var pd = seq.pending;
+          applyDanceUnit(pd.idx, pd.flip, pd.rate);
+        }
+        return;
+      }
+      if (!seq.unit) return;
       if (v.ended || v.currentTime >= seq.unit.end - 0.03) advanceDanceUnit(false);
     }
     function onDanceLoaded(clipId) {
@@ -425,12 +497,13 @@ window.__ModuleLoader__.load({
       if (Math.abs(dTarget - S.danceOpacity) < 0.004) S.danceOpacity = dTarget;
       v.style.opacity = S.danceOpacity.toFixed(3);
       if (S.danceOpacity === 0 && !S.danceVisible && !v.paused) { try { v.pause(); } catch (e) {} }
-      // 窗口在后台时 Chromium 可能把视频暂停；这里周期性把它拉起来
-      if (S.danceVisible && v.paused && Date.now() - S.dancePlayTryAt > 500) {
+      // 窗口在后台时 Chromium 可能把视频暂停；这里周期性把它拉起来（踩拍定格等拍点期间除外）
+      var waitingBeat = !!(S.danceSeq && S.danceSeq.pending);
+      if (S.danceVisible && v.paused && !waitingBeat && Date.now() - S.dancePlayTryAt > 500) {
         S.dancePlayTryAt = Date.now();
         try { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
       }
-      // 动作单元播完 → 跳到编排好的下一个单元（按当前歌曲气质选的动作，洗牌轮播）
+      // 动作单元播完 → 挑姿态最搭的下一段（姿态匹配 + 踩拍）
       seqTick();
     }
     function startDanceTicker() {
@@ -466,7 +539,7 @@ window.__ModuleLoader__.load({
         if (v.readyState >= 2) {
           if (d.units && d.units.length > 1) {
             if (!S.danceSeq || S.danceSeq.clipId !== d.id) startDanceSeq(d);
-            else if (v.paused) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
+            else if (v.paused && !S.danceSeq.pending) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
           } else if (v.paused) {
             try { var p2 = v.play(); if (p2 && p2.catch) p2.catch(function () {}); } catch (e) {}
           }

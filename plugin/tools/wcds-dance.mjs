@@ -80,14 +80,43 @@ function decodeAudio(file) {
 }
 
 /**
- * 把舞段视频切成「动作单元」：逐帧灰度差分算运动强度曲线 → DP 在运动低谷处切段（每段 1.8–4.0s）→ 每段一个能量值 0..1。
- * 客户端按歌曲 BPM 挑动作单元：快歌只挑能量高的单元并略加速，慢歌挑安静的单元并略减速；每轮洗牌/镜像轮播。
+ * 把舞段视频切成「动作单元」（Stage 7：细粒度 + 首尾姿态 + 拍数）：
+ *   1) ffmpeg 抽 24fps 64×36 灰度帧 → 相邻帧差 = 运动曲线
+ *   2) DP 在运动低谷处切段，每段 0.8–2.4s（比 Stage 6 的 1.8–4.0s 更细，可组合出更多动作变化）
+ *   3) 每段带 energy（0..1，段内平均运动强度归一化）以及首/尾姿态描述子 p0 / p1
+ *      —— 16×9 格子均值灰度（零均值单位向量，144 维）：剪影素材里就等于「两个人各在什么位置、什么姿势」，
+ *         客户端用余弦相似度挑「起点姿态最接近当前终点姿态」的下一段，并用镜像翻转提高匹配度。
  */
+const POSE_W = 16, POSE_H = 9;
+
+function poseFeature(buf, frameIdx, FS, W, H) {
+  const cols = W / POSE_W, rows = H / POSE_H;
+  const out = new Float64Array(POSE_W * POSE_H);
+  const off = frameIdx * FS;
+  let sum = 0;
+  for (let cy = 0; cy < POSE_H; cy++) {
+    for (let cx = 0; cx < POSE_W; cx++) {
+      let s = 0, c = 0;
+      for (let y = cy * rows; y < (cy + 1) * rows; y++) {
+        for (let x = cx * cols; x < (cx + 1) * cols; x++) { s += buf[off + y * W + x]; c++; }
+      }
+      const v = s / c; out[cy * POSE_W + cx] = v; sum += v;
+    }
+  }
+  const mean = sum / out.length;
+  let n2 = 0;
+  for (let i = 0; i < out.length; i++) { out[i] -= mean; n2 += out[i] * out[i]; }
+  const nrm = Math.sqrt(n2) || 1;
+  const arr = new Array(out.length);
+  for (let i = 0; i < out.length; i++) arr[i] = Math.round((out[i] / nrm) * 1000) / 1000;
+  return arr;
+}
+
 export function analyzeUnits(videoPath) {
   const r = spawnSync("ffmpeg", ["-v", "error", "-i", videoPath, "-vf", "fps=24,scale=64:36,format=gray", "-f", "rawvideo", "-"], { maxBuffer: 1024 * 1024 * 512 });
   if (r.error || r.status !== 0) return null;
   const buf = r.stdout;
-  const FS = 64 * 36, fps = 24, n = Math.floor(buf.length / FS);
+  const W = 64, H = 36, FS = W * H, fps = 24, n = Math.floor(buf.length / FS);
   if (n < fps * 5) return null; // < 5s 不切
   const diffs = new Float64Array(n);
   for (let i = 1; i < n; i++) {
@@ -101,7 +130,7 @@ export function analyzeUnits(videoPath) {
     for (let j = Math.max(0, i - 4); j <= Math.min(n - 1, i + 4); j++) { s += diffs[j]; c++; }
     sm[i] = s / c;
   }
-  const a = Math.round(1.8 * fps), b = Math.round(4.0 * fps);
+  const a = Math.round(0.8 * fps), b = Math.round(2.4 * fps);
   const dp = new Array(n + 1).fill(Infinity), prev = new Int32Array(n + 1).fill(-1);
   dp[0] = 0;
   for (let j = 1; j <= n; j++) {
@@ -124,10 +153,13 @@ export function analyzeUnits(videoPath) {
   const mn = Math.min(...means), mx = Math.max(...means);
   const units = [];
   for (let k = 0; k < cuts.length - 1; k++) {
+    const s0 = cuts[k], s1 = cuts[k + 1];
     units.push({
-      start: Math.round((cuts[k] / fps) * 100) / 100,
-      end: Math.round((cuts[k + 1] / fps) * 100) / 100,
+      start: Math.round((s0 / fps) * 100) / 100,
+      end: Math.round((s1 / fps) * 100) / 100,
       energy: mx > mn ? Math.round(((means[k] - mn) / (mx - mn)) * 100) / 100 : 0.5,
+      p0: poseFeature(buf, Math.min(n - 1, s0), FS, W, H),
+      p1: poseFeature(buf, Math.max(0, s1 - 1), FS, W, H),
     });
   }
   return units;
