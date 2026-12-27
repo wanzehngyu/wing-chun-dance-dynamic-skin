@@ -1,0 +1,7 @@
+# 只读上游参考（dsh 的浅克隆），不进本仓库
+deepseek-harness/
+
+# 依赖与系统垃圾
+node_modules/
+.DS_Store
+*.log

@@ -1,0 +1,5 @@
+# wing-chun-dance-dynamic-skin — standalone dsh bundle patch.
+# 用 `dsh plugin --profile web add <本目录>`（或发布后的包名）接入 profile。
+- insert:
+    - id: wingchun-dance-skin
+      name: 'wing-chun-dance-dynamic-skin'

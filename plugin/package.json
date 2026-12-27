@@ -1,0 +1,38 @@
+{
+  "name": "wing-chun-dance-dynamic-skin",
+  "version": "0.0.1",
+  "description": "Wing Chun Dance Dynamic Skin — audio-reactive dynamic skin for DeepSeek Harness (dsh): a spectrum layer behind the Web UI, with a music-triggered video cue as the end goal.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "audio-visualizer",
+    "spectrum",
+    "dynamic-skin"
+  ],
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ],
+      "platform": "web"
+    }
+  }
+}
