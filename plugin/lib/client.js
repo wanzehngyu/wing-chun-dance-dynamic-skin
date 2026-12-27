@@ -390,6 +390,44 @@ window.__ModuleLoader__.load({
       if (!t || !t.active || !(t.conf >= 0.45) || !(t.bpm > 0)) return 1;
       return Math.max(0.82, Math.min(1.3, t.bpm / 118));
     }
+    // ---- Stage 10：按拍组合引擎 —— 同舞种多片段「单元池」+ 每首歌专属随机种子 ----
+    // 同一首歌（同 songId/标题 + 舞种 + BPM）每次播放组合出的路线一致；不同歌/不同 BPM → 种子不同 → 路线不同。
+    function strHash(s) {
+      var h = 2166136261 >>> 0;
+      for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return h >>> 0;
+    }
+    function mulberry32(a) {
+      return function () {
+        a |= 0; a = (a + 0x6D2B79F5) | 0;
+        var t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    /** 把 style 相同的全部舞段的动作单元合并成一个池（每个单元记来自哪个 clip / url），没有多片段则退回当前 clip 的 units */
+    function buildDancePool(d) {
+      var out = [];
+      var list = Array.isArray(S.dances) ? S.dances : [];
+      if (d && d.style) {
+        for (var a = 0; a < list.length; a++) {
+          var x = list[a];
+          if (x.style !== d.style || !x.units || x.units.length < 2) continue;
+          for (var b = 0; b < x.units.length; b++) {
+            var u = x.units[b];
+            out.push({ start: u.start, end: u.end, energy: u.energy || 0, p0: u.p0, p1: u.p1, clipId: x.id, url: x.url, title: x.title || x.id, idx: b });
+          }
+        }
+      }
+      if (out.length < 2 && d && d.units) {
+        out = [];
+        for (var c = 0; c < d.units.length; c++) {
+          var v = d.units[c];
+          out.push({ start: v.start, end: v.end, energy: v.energy || 0, p0: v.p0, p1: v.p1, clipId: d.id, url: d.url, title: d.title || d.id, idx: c });
+        }
+      }
+      return out;
+    }
     function tierPool(units, tier) {
       var all = [];
       for (var i = 0; i < units.length; i++) all.push(i);
@@ -399,29 +437,31 @@ window.__ModuleLoader__.load({
       else if (tier === "low") pick = all.filter(function (i) { return units[i].energy <= 0.6; });
       return pick.length >= 2 ? pick : all;
     }
-    /** 给「当前结束姿态」挑最搭的下一段（含镜像判断）。返回 { idx, flip, score }。 */
+    /** 给「当前结束姿态」挑最搭的下一段（含镜像判断）。返回 { idx, flip, score }；随机量来自该歌专属 rand。 */
     function pickNextUnit(seq) {
       var units = seq.units;
       var pool = tierPool(units, seq.tier);
       var cur = (seq.idx >= 0 && units[seq.idx] && units[seq.idx].p1) ? units[seq.idx].p1 : null;
       var endPose = cur ? (seq.flip ? poseFlip(cur) : cur) : null;
+      var rnd = seq.rand || Math.random;
       var scored = [];
       for (var k = 0; k < pool.length; k++) {
         var i = pool[k];
         if (i === seq.lastUnit) continue;                        // 不与上一段重复
         if (i === seq.prevUnit && pool.length > 2) continue;     // 也尽量避开上上段
-        var u = units[i], score = Math.random() * 0.05, flip = false;
+        var u = units[i], score = rnd() * 0.05, flip = false;
         if (endPose && u.p0 && u.p0.length === endPose.length) {
           var a = poseDot(endPose, u.p0);
           var b = poseDot(endPose, poseFlip(u.p0));
           if (b > a + 0.02) { score = b; flip = true; } else score = a;
-          score += Math.random() * 0.025;                        // 小抖动量，避免每次走同一条路线
+          score += rnd() * 0.025;                                // 该歌专属抖动，避免每次走同一条路线
         }
+        if (u.clipId && u.clipId === seq.playingClip) score += 0.02; // 轻微偏向当前片段，减少 src 切换次数
         scored.push({ idx: i, flip: flip, score: score });
       }
       if (!scored.length) scored.push({ idx: seq.lastUnit, flip: false, score: -1 });
       scored.sort(function (x, y) { return y.score - x.score; });
-      if (scored.length > 1 && scored[0].score - scored[1].score < 0.02 && Math.random() < 0.5) return scored[1];
+      if (scored.length > 1 && scored[0].score - scored[1].score < 0.02 && rnd() < 0.5) return scored[1];
       return scored[0];
     }
     /** 把速率量化到「整拍」：让这段动作正好占整数拍，切点就自然落在拍子上（超出 0.8–1.32 范围则不锁拍）。 */
@@ -447,20 +487,48 @@ window.__ModuleLoader__.load({
     }
     function startDanceSeq(d) {
       var v = ensureDanceVideo();
-      S.danceSeq = { clipId: d.id, units: d.units, tier: null, lastUnit: -1, prevUnit: -1, idx: -1, unit: null, rate: 1, flip: false, pending: null };
+      var pool = buildDancePool(d);
+      var bpm0 = (S.tempo && S.tempo.bpm) ? Math.round(S.tempo.bpm) : 0;
+      // 已识别的歌 → 歌曲 id 决定种子（同一首歌每次路线一致）；未识别的歌 → 每次开播加时间盐（不同歌/不同次不重样）
+      var recognized = !!(d.songId && d.songId !== "manual");
+      var seedKey = recognized
+        ? String(d.songId) + "|" + String(d.style || "") + "|" + bpm0
+        : String(d.id || "") + "|" + String(d.style || "") + "|" + bpm0 + "|" + Math.floor(Date.now() / 1000);
+      var clipSet = {}, poolClips = [];
+      for (var i = 0; i < pool.length; i++) { var cid = pool[i].clipId || d.id; if (!clipSet[cid]) { clipSet[cid] = 1; poolClips.push(cid); } }
+      S.danceSeq = {
+        clipId: d.id, units: pool, tier: null, lastUnit: -1, prevUnit: -1, idx: -1, unit: null, rate: 1, flip: false, pending: null,
+        playingClip: d.id, srcPending: false, seed: seedKey, rand: mulberry32(strHash(seedKey)), poolClips: poolClips, switches: 0
+      };
       v.loop = false;
       advanceDanceUnit(true);
     }
-    function applyDanceUnit(idx, flip, rate) {
+    function applyDanceUnit(k, flip, rate) {
       var v = S.danceEl, seq = S.danceSeq;
-      if (!v || !seq || !seq.units[idx]) return;
-      var u = seq.units[idx];
-      seq.prevUnit = seq.lastUnit; seq.lastUnit = idx; seq.idx = idx; seq.unit = u;
+      if (!v || !seq || !seq.units[k]) return;
+      var u = seq.units[k];
+      seq.prevUnit = seq.lastUnit; seq.lastUnit = k; seq.idx = k; seq.unit = u;
       seq.flip = !!flip; seq.rate = rate; seq.pending = null;
-      try { v.currentTime = u.start; } catch (e) {}
-      try { v.playbackRate = rate; } catch (e) {}
-      try { v.style.transform = flip ? "scaleX(-1)" : ""; } catch (e) {}
-      if (v.paused) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
+      var start = function () {
+        if (S.danceSeq !== seq || seq.unit !== u) return;
+        seq.srcPending = false;
+        try { v.currentTime = u.start || 0; } catch (e) {}
+        try { v.playbackRate = rate; } catch (e) {}
+        try { v.style.transform = flip ? "scaleX(-1)" : ""; } catch (e) {}
+        if (v.paused) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
+      };
+      if (u.clipId && u.url && u.clipId !== seq.playingClip) {
+        // 跨片段组合：换 <video> 的 src，等新片段首帧就绪后再定位到该动作单元起点
+        seq.playingClip = u.clipId;
+        seq.srcPending = true;
+        seq.switches = (seq.switches || 0) + 1;
+        try { v.pause(); } catch (e) {}
+        v.onloadeddata = start;
+        v.src = u.url;
+        try { v.load(); } catch (e) {}
+      } else {
+        start();
+      }
     }
     function advanceDanceUnit(reset) {
       var v = S.danceEl, seq = S.danceSeq;
@@ -471,8 +539,8 @@ window.__ModuleLoader__.load({
       var u = seq.units[pick.idx];
       var rate = unitRate(u.end - u.start);
       var nb = msToNextBeat();
-      if (nb > 60 && nb <= 320) {
-        // 踩拍：先在当前段末尾定格（≤0.4s），等到下一个拍点再切入下一段
+      // 踩拍：当前动作先播完，若下一个拍点 ≤0.42s 到达就原地等拍（舞蹈允许略慢于音乐，宁可等半拍也不抢拍）
+      if (nb > 0 && nb <= 420) {
         try { v.pause(); } catch (e) {}
         seq.pending = { idx: pick.idx, flip: pick.flip, rate: rate, at: Date.now() + nb };
       } else {
@@ -489,6 +557,7 @@ window.__ModuleLoader__.load({
         }
         return;
       }
+      if (seq.srcPending) return; // 正在换片段加载中，别用旧 src 的 currentTime 误判
       if (!seq.unit) return;
       if (v.ended || v.currentTime >= seq.unit.end - 0.03) advanceDanceUnit(false);
     }
@@ -518,7 +587,7 @@ window.__ModuleLoader__.load({
       v.style.opacity = S.danceOpacity.toFixed(3);
       if (S.danceOpacity === 0 && !S.danceVisible && !v.paused) { try { v.pause(); } catch (e) {} }
       // 窗口在后台时 Chromium 可能把视频暂停；这里周期性把它拉起来（踩拍定格等拍点期间除外）
-      var waitingBeat = !!(S.danceSeq && S.danceSeq.pending);
+      var waitingBeat = !!(S.danceSeq && (S.danceSeq.pending || S.danceSeq.srcPending));
       if (S.danceVisible && v.paused && !waitingBeat && Date.now() - S.dancePlayTryAt > 500) {
         S.dancePlayTryAt = Date.now();
         try { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}

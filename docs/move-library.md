@@ -259,7 +259,11 @@
 
 ---
 
-## 4. 采集之后的代码侧升级（Stage 10 待办）
+## 4. 代码侧升级（Stage 10 —— 2026-12-27 已完成 ✅，只等新素材进池）
+
+> 已实现：同 style 全部舞段 units 合并单元池 + 跨片段切 src + 每首歌专属种子（`seed`）+ 拍点等待 ≤420ms。验证：临时副本 `duo-hiphop-b` 进池后 `pool=10`、20 秒内跨片段切换 2 次、多次等拍命中。
+> 下一步：把下面的 B/C/D 段（每舞种 3 段 × 15s）用豆包 AI 创作生成 → `wcds-dance.mjs add --style hiphop|ballet` 入池，每舞种即可达 15–18 个可组合单元。
+
 
 - 目前 `default: "auto"` 只做到「每个舞种挑一段 clip 播放」，单 clip 内 5 个 units 轮换；**跨 clip 组合**需要：
   1. 客户端把同 `style` 的所有 clips 的 units 合并成「单元池」（每个 unit 记 `clipId` + `url` + `start/end` + `energy` + `p0/p1`）；
