@@ -21,7 +21,9 @@
     "lib/index.js",
     "lib/client.js",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "native/macos/wcds-audio.swift",
+    "native/macos/README.md"
   ],
   "dsh": {
     "bundle": {

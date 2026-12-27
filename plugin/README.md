@@ -17,20 +17,35 @@ dsh web
 
 | 文件 | 作用 |
 |---|---|
-| `lib/index.js` | 宿主（Node）入口，空的 `apply()`，只为让 Cordis 认它是个合法插件 |
-| `lib/client.js` | 浏览器半边：`shell.overlay` 槽位注册浮层控件 + body 级 canvas 画频谱 |
+| `lib/index.js` | 宿主（Node）入口：自动编译/拉起原生采集 helper，起 `127.0.0.1:7891` 本地音频桥（SSE `/stream`、`/status`、`/ctl?source=auto\|system\|mic`） |
+| `lib/client.js` | 浏览器半边：优先连本机音频桥（原生采集），连不上再回退 `getDisplayMedia`，最后是演示频谱；`shell.overlay` 浮层控件 + body 级 canvas |
+| `native/macos/wcds-audio.swift` | 原生采集 helper：Core Audio process tap（系统输出）+ AVAudioEngine（麦克风），输出 64 段频谱 JSON 行 |
+| `native/macos/README.md` | helper 的协议、权限说明、手动测试方法 |
 | `cordis.patch.yml` | bundle 的 patch 层：一行 `insert` 把 `wingchun-dance-skin` 加进插件树 |
 | `package.json` | `dsh.client` / `dsh.bundle` 声明 |
+
+## 音源与界面
+
+- 右下角按钮：
+  - `🎵 频谱：开/关` —— 关掉整个频谱层；
+  - `🎚 音源：自动/系统输出/麦克风` —— 点击循环切换，走 `GET /ctl?source=...`；连接正常时后面带 `🔊`（系统输出）或 `🎤`（麦克风）；
+  - 原生采集不可用时才会出现 `🎧 接入系统音频（共享）` 回退按钮（Chrome 屏幕共享弹窗，需勾“分享系统音频”）。
+- 本地音频桥固定端口 `127.0.0.1:7891`（被占用时宿主会自动换到 7892…7900，但客户端写死 7891，所以通常单开一个 dsh 就行）。
 
 ## 现在的状态
 
 - [x] Stage 1：假数据 64 段频谱 + 右下角两个按钮（开/关、接入系统音频）
 - [x] Stage 2（纯前端版）：`getDisplayMedia({video:true,audio:true})` → `AnalyserNode` → 64 对数频段
-- [ ] Stage 2（原生版）：macOS Core Audio tap / Windows WASAPI loopback helper，免每次授权
+- [x] Stage 2（原生版 · macOS）：Swift helper（Core Audio system tap + 麦克风）→ Node 宿主 SSE 桥 → 客户端 canvas；免屏幕共享弹窗，网页端/桌面端（Electron）都用同一套
+- [ ] Stage 2（原生版 · Windows）：WASAPI loopback helper
 - [ ] Stage 3：本地音频指纹 + cue 规则（歌 → 本地视频）
 
 ## 已知限制
 
-- `getDisplayMedia` 的系统音频能力取决于浏览器/载体和系统：Chrome 上需要选"整个屏幕"并勾选"分享系统音频"；macOS 能不能拿到取决于版本。
+- 原生采集目前只在 macOS 14.2+ 可用（Core Audio process tap 是 macOS 14.2 引入的）；Windows 还没写 helper，会回退到 `getDisplayMedia`。
+- 原生 helper 的权限归“启动 dsh 的 App”：终端启动 dsh 就归终端，桌面端启动就归桌面端，首次会弹“录制系统音频 / 麦克风”授权框；在 系统设置→隐私与安全性 里可以改。
+- 宿主侧用来编译 helper 的 `swiftc` 需要 Xcode Command Line Tools（`xcode-select --install`）；没有的话 helper 编不出来，客户端自动回退。
+- `getDisplayMedia` 回退路径的系统音频能力取决于浏览器/载体和系统：Chrome 上需要选"整个屏幕"并勾选"分享系统音频"。
+- 手机外放走麦克风路径（`🎤`），需要离电脑够近；`自动` 模式靠音量阈值判断（系统输出几乎无声 + 麦克风明显有声音才切），环境吵的时候建议手动切。
 - "让底色透明"的 CSS 覆盖（`--dsw-alias-bg-base: transparent !important`）会同时影响 app 的所有面板，这是照搬社区壁纸插件（dsh-client-ui-pet）的做法，关掉频谱会恢复。
 - 依赖 dsh 的 `shell.overlay` 槽位与 `data-ds-dark-theme` 主题属性，dsh 预览版更新后可能要跟。

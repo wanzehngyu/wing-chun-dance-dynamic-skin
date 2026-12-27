@@ -5,3 +5,5 @@ deepseek-harness/
 node_modules/
 .DS_Store
 *.log
+# 原生 helper 编译产物（宿主首次启动时自动用 swiftc 编译）
+plugin/native/macos/bin/

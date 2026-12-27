@@ -4,11 +4,16 @@
  *   window.__ModuleLoader__.load({ id, factory })
  *   factory(require) 返回 module.exports；`react` 从共享模块表里 require 出来。
  *
- * Stage 1（本文件现状）：
- *   - 在 body 上挂一个全屏 canvas（z-index 0，位于 #root 之下），用假数据画 64 段频谱；
- *   - 在 shell.overlay 槽位注册两个小按钮：开/关频谱、"接入系统音频"；
- *   - "接入系统音频" 走 navigator.mediaDevices.getDisplayMedia({video:true,audio:true})
- *     → AnalyserNode → 64 个对数频段（纯前端验证路径，不依赖原生代码）。
+ * 音频来源优先级：
+ *   1) native —— 宿主侧（lib/index.js）起的本机音频桥 http://127.0.0.1:7891/stream（SSE）。
+ *      原生 helper 用 Core Audio process tap 抓系统输出、用麦克风抓手机外放，不需要屏幕共享弹窗。
+ *      音源可在 自动 / 系统输出 / 麦克风 之间切（GET /ctl?source=...）。
+ *   2) live   —— 回退：navigator.mediaDevices.getDisplayMedia({video:true,audio:true}) → AnalyserNode，
+ *      需要用户在 Chrome 的共享弹窗里选“整个屏幕 + 分享系统音频”。
+ *   3) fake   —— 都没接上时的演示频谱。
+ *
+ * 视觉：body 上挂一个全屏 canvas（z-index 0，位于 #root 之下），画 64 段对数频谱；
+ * 控件：shell.overlay 槽位里的小按钮（频谱开/关、音源切换 / 回退接入、状态提示）。
  */
 window.__ModuleLoader__.load({
   id: "wing-chun-dance-dynamic-skin",
@@ -41,7 +46,12 @@ window.__ModuleLoader__.load({
     // ---------------- 状态 ----------------
     var S = {
       skinOn: true,
-      mode: "fake", // 'fake' | 'live'
+      mode: "fake", // 'fake' | 'native' | 'live'
+      es: null,            // native EventSource
+      nativeReady: false,
+      nativeBands: null,
+      nativeSrc: "system",
+      desiredSource: "auto", // 'auto' | 'system' | 'mic'
       status: "",
       statusTimer: 0,
       audioCtx: null,
@@ -151,6 +161,71 @@ window.__ModuleLoader__.load({
       });
     }
 
+    // ---------------- 原生音频桥（宿主 lib/index.js 提供的 127.0.0.1:7891） ----------------
+    var NATIVE_BASE = "http://127.0.0.1:7891";
+
+    function startNative() {
+      if (S.es || typeof EventSource === "undefined") return;
+      try {
+        var es = new EventSource(NATIVE_BASE + "/stream");
+        S.es = es;
+        es.onopen = function () {
+          S.nativeReady = true;
+          // 同步宿主记录的音源选择（刷新页面后按钮显示不至于和实际不一致）
+          try {
+            fetch(NATIVE_BASE + "/status").then(function (r) { return r.json(); }).then(function (j) {
+              if (j && j.desiredSource && j.desiredSource !== S.desiredSource) {
+                S.desiredSource = j.desiredSource;
+                bump();
+              }
+            }).catch(function () {});
+          } catch (e) {}
+          bump();
+        };
+        es.onmessage = function (ev) {
+          var f;
+          try { f = JSON.parse(ev.data); } catch (e) { return; }
+          if (!f || !f.bands || f.bands.length !== BANDS) return;
+          S.nativeBands = f.bands;
+          S.nativeSrc = f.src || "system";
+          S.nativeReady = true;
+          S.mode = "native";
+        };
+        es.onerror = function () {
+          // EventSource 会自己重连；这里只把状态退回去
+          if (S.nativeReady) bump();
+          S.nativeReady = false;
+          if (S.mode === "native") S.mode = "fake";
+        };
+      } catch (e) {}
+    }
+
+    function stopNative() {
+      if (S.es) { try { S.es.close(); } catch (e) {} S.es = null; }
+      S.nativeReady = false;
+      S.nativeBands = null;
+      if (S.mode === "native") S.mode = "fake";
+    }
+
+    function sourceLabel(v) {
+      return v === "system" ? "系统输出" : v === "mic" ? "麦克风" : "自动";
+    }
+
+    function setNativeSource(src) {
+      S.desiredSource = src;
+      try {
+        fetch(NATIVE_BASE + "/ctl?source=" + encodeURIComponent(src)).catch(function () {});
+      } catch (e) {}
+      setStatus("音源切到：" + sourceLabel(src) + (src === "mic" ? "（手机外放请把手机靠近电脑）" : ""));
+      bump();
+    }
+
+    function cycleNativeSource() {
+      var order = ["auto", "system", "mic"];
+      var i = order.indexOf(S.desiredSource);
+      setNativeSource(order[(i + 1) % order.length]);
+    }
+
     // ---------------- 绘制 ----------------
     function paint(now) {
       S.raf = requestAnimationFrame(paint);
@@ -164,7 +239,12 @@ window.__ModuleLoader__.load({
       ctx.clearRect(0, 0, W, H);
       if (!S.skinOn) return;
 
-      if (S.mode === "live") liveBands(); else fakeBands(now);
+      if (S.mode === "native" && S.nativeBands) {
+        for (var k = 0; k < BANDS; k++) {
+          var tv = Math.max(0, Math.min(1, S.nativeBands[k] || 0));
+          S.bands[k] += (tv - S.bands[k]) * 0.6;
+        }
+      } else if (S.mode === "live") liveBands(); else fakeBands(now);
 
       var dark = document.body.hasAttribute("data-ds-dark-theme") || document.documentElement.hasAttribute("data-ds-dark-theme");
       var grad = ctx.createLinearGradient(0, H, 0, H * 0.34);
@@ -210,11 +290,13 @@ window.__ModuleLoader__.load({
         S.ctx2d = c.getContext("2d");
       }
       document.body.classList.add(BODY_CLASS);
+      startNative();
       if (!S.raf) S.raf = requestAnimationFrame(paint);
     }
 
     function unmount() {
       if (S.raf) { cancelAnimationFrame(S.raf); S.raf = 0; }
+      stopNative();
       stopLive();
       if (S.statusTimer) { clearTimeout(S.statusTimer); S.statusTimer = 0; }
       if (S.canvas && S.canvas.parentNode) S.canvas.parentNode.removeChild(S.canvas);
@@ -238,6 +320,19 @@ window.__ModuleLoader__.load({
           if (i >= 0) S.listeners.splice(i, 1);
         };
       }, []);
+      var nativeOn = S.nativeReady || S.mode === "native";
+      var srcBtn = h("button", {
+        className: "wcds-btn",
+        type: "button",
+        title: "点击切换音源：自动 → 系统输出 → 麦克风（手机外放）",
+        onClick: cycleNativeSource
+      }, "🎚 音源：" + sourceLabel(S.desiredSource) + (nativeOn ? " · " + (S.nativeSrc === "mic" ? "🎤" : "🔊") : ""));
+      var fallbackBtn = nativeOn ? null : h("button", {
+        className: "wcds-btn",
+        type: "button",
+        title: "原生采集不可用时的回退：用浏览器的屏幕共享抓系统音频（会弹 Chrome 共享弹窗）",
+        onClick: startLive
+      }, S.mode === "live" ? "🎧 断开系统音频" : "🎧 接入系统音频（共享）");
       return h(React.Fragment, null,
         h("div", { className: "wcds-controls" },
           h("button", {
@@ -245,11 +340,8 @@ window.__ModuleLoader__.load({
             type: "button",
             onClick: function () { S.skinOn = !S.skinOn; bump(); }
           }, S.skinOn ? "🎵 频谱：开" : "🎵 频谱：关"),
-          h("button", {
-            className: "wcds-btn",
-            type: "button",
-            onClick: startLive
-          }, S.mode === "live" ? "🎧 断开系统音频" : "🎧 接入系统音频")
+          srcBtn,
+          fallbackBtn
         ),
         S.status ? h("div", { className: "wcds-tip" }, S.status) : null
       );
