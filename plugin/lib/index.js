@@ -27,6 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { bestMatch, decodeFingerprint, featureFromBands, DIMS } from "./fp.js";
+import { createTempoTracker } from "./tempo.js";
 
 const PLUGIN_ID = "wing-chun-dance-dynamic-skin";
 const DEFAULT_PORT = 7891;
@@ -38,6 +39,8 @@ const HELPER_DIR = path.join(PLUGIN_ROOT, "native", "macos");
 const HELPER_SRC = path.join(HELPER_DIR, "wcds-audio.swift");
 const HELPER_BIN = path.join(HELPER_DIR, "bin", "wcds-audio");
 const CUES_DIR = process.env.WCDS_CUES_DIR || path.join(os.homedir(), ".dsh", "wcds-cues");
+// Stage 4：随歌换节奏的跳舞层素材目录（dance.json 登记若干条「舞段 → 自身节拍 BPM」）
+const DANCE_DIR = process.env.WCDS_DANCE_DIR || path.join(os.homedir(), ".dsh", "wcds-dance");
 // cue 匹配参数：live 特征 15fps（每 2 帧取 1），窗口 3s，至少 2s 数据才开始匹配，每 1s 匹配一次
 const CUE_WINDOW_FRAMES = 45;
 const CUE_MIN_FRAMES = 30;
@@ -107,6 +110,8 @@ export function apply(ctx) {
       port: DEFAULT_PORT,
       cueActive: null, // { id, title, since }
       cueScores: {},
+      tempo: { bpm: 0, conf: 0, active: false, energy: 0, nextBeatInMs: 0, at: 0 }, // Stage 4：实时节拍快照
+      dances: [], // Stage 4：舞段清单（status 里给客户端）
     };
     /** SSE 客户端集合 */
     const clients = new Set();
@@ -119,6 +124,21 @@ export function apply(ctx) {
     let activeCue = null;
     let activeMisses = 0;
     const cueRuntime = new Map(); // id -> { hit, cooldownUntil }
+
+    // ---------- Stage 4：随歌换节奏的跳舞层运行时 ----------
+    let dances = []; // [{ id, title, bpm, opacity, file, url }]
+    const tempoTracker = createTempoTracker({
+      every: 15, // 30Hz 帧 → 每 0.5s 出一次节拍快照
+      // 静音门限和 helper 的 自动切源 规则一致：mic 源的底噪 ~0.033，要高一点才算真的有声音
+      isActive: (rms) => rms >= (state.source === "mic" ? 0.05 : 0.008),
+    });
+    function tempoOnFrame(frame) {
+      let snap = null;
+      try { snap = tempoTracker.push(frame); } catch (e) { return; }
+      if (!snap) return;
+      state.tempo = snap;
+      broadcastEvent("tempo", snap);
+    }
 
     // ---------- 1. 原生 helper 管理 ----------
     function killHelper() {
@@ -158,6 +178,7 @@ export function apply(ctx) {
           state.restartCount = 0;
           broadcast(line);
           cueOnFrame(frame);
+          tempoOnFrame(frame);
         }
       });
       let errBuf = "";
@@ -304,6 +325,61 @@ export function apply(ctx) {
       if (framesSinceCheck >= CUE_CHECK_EVERY) { framesSinceCheck = 0; runCueMatch(); }
     }
 
+    // ---------- 1.6 Stage 4：舞段清单（dance.json） ----------
+    function loadDances() {
+      let manifest = { dances: [] };
+      try { manifest = JSON.parse(fs.readFileSync(path.join(DANCE_DIR, "dance.json"), "utf8")); } catch {}
+      const list = [];
+      for (const c of manifest.dances || manifest.clips || []) {
+        try {
+          const file = c.file ? path.resolve(DANCE_DIR, c.file) : "";
+          const bpm = Number(c.bpm);
+          if (!file || !(bpm > 30) || !fs.existsSync(file)) continue;
+          const id = String(c.id || path.basename(file));
+          let v = 0; try { v = Math.floor(fs.statSync(file).mtimeMs); } catch {}
+          list.push({
+            id,
+            title: c.title || id,
+            bpm,
+            opacity: Number(c.opacity) > 0 ? Number(c.opacity) : 0.32,
+            file,
+            url: "http://127.0.0.1:" + state.port + "/dance/" + encodeURIComponent(id) + "?v=" + v,
+          });
+        } catch (e) { log("dance 加载失败", c && c.id, e && e.message); }
+      }
+      dances = list;
+      state.dances = dances.map((d) => ({ id: d.id, title: d.title, bpm: d.bpm, opacity: d.opacity, url: d.url }));
+      log("dances loaded:", dances.map((d) => d.id + "@" + d.bpm + "bpm").join(", ") || "(none)", "from", DANCE_DIR);
+    }
+    /** 按 Range 流式返回一个本地视频文件（/video/<id> 和 /dance/<id> 共用）。 */
+    function serveFileRange(req, res, filePath, notFound) {
+      let st;
+      try { st = fs.statSync(filePath); } catch { res.writeHead(404, { "Content-Type": "text/plain" }); res.end(notFound || "file not found"); return; }
+      const type = videoMime(filePath);
+      const range = req.headers.range;
+      if (range) {
+        const m = /^bytes=(\d*)-(\d*)$/.exec(String(range));
+        let start = m && m[1] ? parseInt(m[1], 10) : 0;
+        let end = m && m[2] ? Math.min(parseInt(m[2], 10), st.size - 1) : st.size - 1;
+        if (!isFinite(start) || !isFinite(end) || start > end || start >= st.size) {
+          res.writeHead(416, { "Content-Range": "bytes */" + st.size });
+          res.end();
+          return;
+        }
+        res.writeHead(206, {
+          "Content-Type": type,
+          "Content-Length": end - start + 1,
+          "Content-Range": "bytes " + start + "-" + end + "/" + st.size,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "no-store",
+        });
+        fs.createReadStream(filePath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, { "Content-Type": type, "Content-Length": st.size, "Accept-Ranges": "bytes", "Cache-Control": "no-store" });
+        fs.createReadStream(filePath).pipe(res);
+      }
+    }
+
     // ---------- 2. SSE 广播 ----------
     function sseWrite(res, line) {
       try { res.write("data: " + line + "\n\n"); } catch {}
@@ -329,6 +405,8 @@ export function apply(ctx) {
         cues: cues.length,
         cueActive: state.cueActive ? state.cueActive.id : null,
         cueScores: state.cueScores,
+        tempo: state.tempo,
+        dances: state.dances,
       });
     }
 
@@ -366,7 +444,7 @@ export function apply(ctx) {
           state.desiredSource = src;
           try { if (state.child && state.child.stdin.writable) state.child.stdin.write("source " + src + "\n"); } catch {}
         }
-        if (url.searchParams.get("reload") === "1") loadCues();
+        if (url.searchParams.get("reload") === "1") { loadCues(); loadDances(); }
         const cueArg = url.searchParams.get("cue");
         if (cueArg === "stop") stopCue("manual");
         else if (cueArg) { const c = cues.find((x) => x.id === cueArg); if (c) startCue(c, 1); }
@@ -379,31 +457,15 @@ export function apply(ctx) {
         try { id = decodeURIComponent(url.pathname.slice("/video/".length)); } catch {}
         const cue = cues.find((c) => c.id === id);
         if (!cue || !cue.videoPath) { res.writeHead(404, { "Content-Type": "text/plain" }); res.end("no video for this cue"); return; }
-        let st;
-        try { st = fs.statSync(cue.videoPath); } catch { res.writeHead(404, { "Content-Type": "text/plain" }); res.end("video file not found"); return; }
-        const type = videoMime(cue.videoPath);
-        const range = req.headers.range;
-        if (range) {
-          const m = /^bytes=(\d*)-(\d*)$/.exec(String(range));
-          let start = m && m[1] ? parseInt(m[1], 10) : 0;
-          let end = m && m[2] ? Math.min(parseInt(m[2], 10), st.size - 1) : st.size - 1;
-          if (!isFinite(start) || !isFinite(end) || start > end || start >= st.size) {
-            res.writeHead(416, { "Content-Range": "bytes */" + st.size });
-            res.end();
-            return;
-          }
-          res.writeHead(206, {
-            "Content-Type": type,
-            "Content-Length": end - start + 1,
-            "Content-Range": "bytes " + start + "-" + end + "/" + st.size,
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-store",
-          });
-          fs.createReadStream(cue.videoPath, { start, end }).pipe(res);
-        } else {
-          res.writeHead(200, { "Content-Type": type, "Content-Length": st.size, "Accept-Ranges": "bytes", "Cache-Control": "no-store" });
-          fs.createReadStream(cue.videoPath).pipe(res);
-        }
+        serveFileRange(req, res, cue.videoPath, "video file not found");
+        return;
+      }
+      if (url.pathname.startsWith("/dance/")) {
+        let id = "";
+        try { id = decodeURIComponent(url.pathname.slice("/dance/".length)); } catch {}
+        const d = dances.find((x) => x.id === id);
+        if (!d) { res.writeHead(404, { "Content-Type": "text/plain" }); res.end("dance clip not found"); return; }
+        serveFileRange(req, res, d.file, "dance video file not found");
         return;
       }
       if (url.pathname === "/stream") {
@@ -446,6 +508,7 @@ export function apply(ctx) {
         state.server = server;
         log("native audio bridge listening on http://127.0.0.1:" + port);
         loadCues();
+        loadDances();
         bootNative();
       });
     }

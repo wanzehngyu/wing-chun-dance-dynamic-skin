@@ -17,11 +17,13 @@ wing-chun-dance-dynamic-skin/
 │  ├─ cordis.patch.yml    bundle patch：insert 一行插件树条目
 │  ├─ README.md           安装、结构、已知限制
 │  ├─ lib/
-│  │  ├─ index.js          宿主（Node）：编译/拉起原生 helper + 127.0.0.1:7891 音频桥（SSE）+ cue 匹配
+│  │  ├─ index.js          宿主（Node）：编译/拉起原生 helper + 127.0.0.1:7891 音频桥（SSE）+ cue 匹配 + 节拍广播
 │  │  ├─ fp.js             音频指纹的共享算法（64 段对数频段 → 15fps×32 维单位向量 → 滑动余弦匹配）
-│  │  └─ client.js         浏览器半边：canvas 频谱层 + shell.overlay 控件 + cue 视频淡入层
+│  │  ├─ tempo.js          实时节拍估计（ONSet → BPM 搜索 + 倍频消歧 + 拍点相位 nextBeatInMs）
+│  │  └─ client.js         浏览器半边：canvas 频谱层 + shell.overlay 控件 + cue 视频淡入层 + 随歌跳舞层
 │  ├─ tools/
-│  │  └─ wcds-cue.mjs      命令行：给一首歌建指纹 + 登记「歌 → 视频」cue（依赖 ffmpeg 解码）
+│  │  ├─ wcds-cue.mjs      命令行：给一首歌建指纹 + 登记「歌 → 视频」cue（依赖 ffmpeg 解码）
+│  │  └─ wcds-dance.mjs    命令行：登记「通用舞段（自带 BPM）」，自动从视频音轨估 BPM 或手动 --bpm
 │  └─ native/macos/
 │     ├─ wcds-audio.swift   原生采集 helper：Core Audio process tap（系统输出）+ AVAudioEngine（麦克风）
 │     ├─ README.md          helper 协议 / 权限 / 手动测试
@@ -38,6 +40,7 @@ wing-chun-dance-dynamic-skin/
 - [x] 2026-12-27：Stage 2 原生版（macOS）—— `plugin/native/macos/wcds-audio.swift`（Core Audio process tap 抓系统输出 + AVAudioEngine 抓麦克风）→ 宿主 SSE 桥 `127.0.0.1:7891` → 客户端 canvas；免 Chrome 共享弹窗，网页端/桌面端通用（见 `docs/stage2-screenshot.png`）
 - [x] 2026-12-27：桌面端（Electron，DeepSeek Harness 0.4.0-rc.1）实测通过：装进 `~/.dsh/profiles/desktop`、免共享弹窗、系统输出与麦克风两路都能驱动频谱；修了一个跨源白名单问题（桌面端页面 scheme 是 `dsh-app://app`，之前被 403 挡掉）。见 `docs/stage2-desktop-screenshot.png`
 - [x] 2026-12-27：Stage 3 cue —— 本地音频指纹（`lib/fp.js`）+ 滑动余弦匹配（宿主每 1s 匹配一次，连续 2 次 ≥ 阈值命中）+ SSE `event: cue` → 客户端淡入全屏 `<video>`（在 UI 之下、频谱之上）；`plugin/tools/wcds-cue.mjs` 建指纹/登记 cue；`/video/<id>` 支持 Range 流式播放。用合成测试歌 + ffmpeg 测试视频在桌面端端到端验证通过（见 `docs/stage3-screenshot.png`）
+- [x] 2026-12-27：Stage 4 随歌换节奏的跳舞层 —— `lib/tempo.js` 实时估 BPM + 拍点相位（SSE `event: tempo`）；`tools/wcds-dance.mjs` 登记「自带 BPM 的通用舞段」（`~/.dsh/wcds-dance/dance.json`，`/dance/<id>` 流式播放）；客户端 `#wcds-dance` 以低透明度淡在频谱柱后面的背景里，按实时 BPM 选段 + `playbackRate` 调速 + 拍点相位对齐；停歌淡出、命中专属 cue 时让位。合成歌 92→148 BPM 切歌端到端验证通过（见 `docs/stage4-screenshot.png`）
 - [ ] Stage 2 原生版（Windows）—— WASAPI loopback helper（本机是 Apple Silicon Mac mini，没法本地测；等有 Windows 机器再写/验）
 
 ![Stage 1 截图](docs/stage1-screenshot.png)
@@ -55,6 +58,10 @@ wing-chun-dance-dynamic-skin/
 ![Stage 3 cue 截图](docs/stage3-screenshot.png)
 
 > 截图 4（Stage 3 cue，桌面端）：播放测试歌命中指纹后，全屏测试视频（testsrc2 彩条）作为壁纸层淡入，UI 面板变透明透出视频；歌停后 4s 内自动淡出并暂停（实测 opacity 1→0、paused=true）。
+
+![Stage 4 跳舞层截图](docs/stage4-screenshot.png)
+
+> 截图 5（Stage 4 跳舞层，桌面端）：播 92 BPM 测试歌时，测试舞段以低透明度（≈0.26–0.32，随拍点轻微脉动）淡在背景里、频谱柱画在它上面（`#wcds-dance` 在 canvas 之前）；切到 148 BPM 歌后自动提速到 1.23×，停歌后淡出并暂停。
 
 ## Stage 3：歌 → 跳舞视频 cue
 
@@ -77,6 +84,23 @@ node plugin/tools/wcds-cue.mjs remove --id yongchun-dj
 - 调试：`curl "http://127.0.0.1:7891/ctl?cue=<id>"` 手动触发、`?cue=stop` 停止；`/status` 里能看到 `cues / cueActive / cueScores`。
 - 本仓库不附带真实歌曲/视频；本机 `~/.dsh/wcds-cues/` 里放了一套**合成测试用**的 `test-song.wav`（24s 合成旋律）+ `test-dance.mp4`（ffmpeg testsrc2 彩条）+ `test-dance.fp.json`，用 `afplay ~/.dsh/wcds-cues/test-song.wav` 就能复现截图 4。
 - 校准数据（合成测试）：同一首歌任意 2–3s 窗口 score=1.000；另一首结构相似的合成歌最高 0.60–0.64，默认阈值 0.72 留了余量。真实歌曲经扬声器/麦克风拾音会掉一些分，需要按需调 `threshold`。
+
+## Stage 4：随歌换节奏的跳舞层（任意歌曲都能跟着跳）
+
+和 Stage 3 不同：cue 是「某首歌 → 专属视频」（精确指纹）；Stage 4 是「**任何**在放的歌 → 一批通用舞段里挑最合拍的，并跟着歌的拍速变快/变慢」（实时估 BPM，不需要预知曲目）。
+
+```bash
+# 登记一段舞：--bpm auto 会用视频自带音轨离线估 BPM；视频没音轨就手动给 --bpm <数字>
+node plugin/tools/wcds-dance.mjs add --video "/path/跳舞视频.mp4" --id dance-a --title "某段舞" --bpm auto
+node plugin/tools/wcds-dance.mjs list
+node plugin/tools/wcds-dance.mjs remove --id dance-a
+curl "http://127.0.0.1:7891/ctl?reload=1"    # 热重载（不用重启 App）
+```
+
+- 工作流：宿主对 30Hz 帧喂 `tempo.js`（低频加权谱通量 onset → 60Hz 重采样 → 60..180 BPM 梳状搜索 + 倍频消歧（一半速度能量 ≥50% 时折回，慢歌不会被当倍速）→ 最近 3.5s 拍点网格扫描求相位），每 0.5s 通过 SSE 发一条 `event: tempo` `{bpm, conf, active, energy, nextBeatInMs, at}`，`/status` 里也有 `tempo` 与 `dances`。
+- 客户端 `#wcds-dance`：`<video muted loop playsinline>` 插在 canvas 之前（所以频谱柱在它上面、UI 又在频谱之上），默认 `opacity 0.32`（每条舞段可配 `opacity`），叠一个随拍点衰减的轻微脉动；没声/置信度 <0.45/关频谱/命中专属 cue 时淡出；窗口在后台 rAF 被暂停时用定时器兜底淡出并暂停。
+- 匹配规则：`rate = clamp(liveBpm / clipBpm, 0.7, 1.45)`，挑 `|ln(clip.bpm*rate / liveBpm)|` 最小的舞段；同段内 BPM 变化 >1.5% 就改 `playbackRate`；新起播/调速时把视频跳到拍点相位对齐的位置（`nextBeatInMs`），运行中偏差 >0.22 拍且冷却 3s 才微调（≤半拍）。想有「慢版/快版」的差别就 `add` 多段不同 bpm 的舞。
+- 校准（合成鼓点歌 80–165 BPM，离线）：BPM 估计误差 ≤1.5%，conf 0.76–0.95，拍点相位误差中位数 12–80 ms；100→150 BPM 切歌 ~3s 跟上。桌面端实测：92 BPM 歌 → 舞段 `rate 0.79`；切 148 BPM → `rate 1.23`；停歌 → 淡出暂停。
 
 ## 安装（本地）
 

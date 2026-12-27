@@ -39,6 +39,8 @@ window.__ModuleLoader__.load({
       "#" + CANVAS_ID + " { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; pointer-events: none; display: block; }",
       /* Stage 3 cue：命中歌曲时淡入的全屏视频（在 canvas 之上、#root 之下） */
       "#wcds-video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; transition: opacity .6s ease; background: transparent; display: block; }",
+      /* Stage 4：随歌换节奏的跳舞层（淡在背景里，插在 canvas 之前 → 频谱柱画在它上面；透明度由 JS 逐帧驱动） */
+      "#wcds-dance { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; background: transparent; display: block; filter: saturate(.85) brightness(.92); }",
       ".wcds-controls { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: flex; gap: 8px; align-items: center; pointer-events: auto; font: 500 12px/1.2 var(--dsw-font-family, system-ui, sans-serif); }",
       ".wcds-btn { padding: 6px 10px; border-radius: 999px; border: 1px solid rgba(127,127,127,.35); background: rgba(127,127,127,.14); color: inherit; cursor: pointer; }",
       ".wcds-btn:hover { background: rgba(127,127,127,.26); }",
@@ -57,6 +59,18 @@ window.__ModuleLoader__.load({
       video: null,         // cue 视频元素（懒创建）
       cueId: null,
       cue: null,
+      // Stage 4：随歌换节奏的跳舞层
+      dances: [],          // [{ id, title, bpm, opacity, url }]（来自 /status）
+      tempo: null,         // 最新节拍快照 { bpm, conf, active, energy, nextBeatInMs, at }
+      danceEl: null,       // <video id="wcds-dance">
+      danceClipId: null,
+      danceRate: 1,
+      danceVisible: false,
+      danceOpacity: 0,
+      danceBaseOpacity: 0.32,
+      danceSeekAt: 0,
+      danceFadeTimer: 0,
+      dancePlayTryAt: 0,
       status: "",
       statusTimer: 0,
       audioCtx: null,
@@ -183,6 +197,9 @@ window.__ModuleLoader__.load({
                 S.desiredSource = j.desiredSource;
                 bump();
               }
+              S.dances = (j && Array.isArray(j.dances)) ? j.dances : [];
+              if (j && j.tempo && j.tempo.bpm > 0) S.tempo = j.tempo;
+              updateDance();
             }).catch(function () {});
           } catch (e) {}
           bump();
@@ -209,6 +226,13 @@ window.__ModuleLoader__.load({
           if (d.type === "start") showCue(d);
           else if (d.type === "stop") hideCue();
         });
+        es.addEventListener("tempo", function (ev) {
+          var d;
+          try { d = JSON.parse(ev.data); } catch (e) { return; }
+          if (!d || typeof d.bpm !== "number") return;
+          S.tempo = d;
+          updateDance();
+        });
       } catch (e) {}
     }
 
@@ -219,6 +243,9 @@ window.__ModuleLoader__.load({
       if (S.mode === "native") S.mode = "fake";
       if (S.video) { try { S.video.pause(); } catch (e) {} S.video.style.opacity = "0"; }
       S.cue = null; S.cueId = null;
+      S.tempo = null;
+      hideDance();
+      if (S.danceEl) { try { S.danceEl.pause(); } catch (e) {} S.danceOpacity = 0; S.danceEl.style.opacity = "0"; S.danceClipId = null; }
     }
 
     // ---------------- Stage 3：cue（歌 → 跳舞视频） ----------------
@@ -235,6 +262,7 @@ window.__ModuleLoader__.load({
     }
 
     function showCue(d) {
+      hideDance(); // 命中歌曲的专属 cue 优先于通用跳舞层
       if (!d.video) { setStatus("识别到《" + (d.title || d.id) + "》，但这条 cue 没有配视频"); return; }
       var v = ensureCueVideo();
       if (S.cueId !== d.id || v.src !== d.video) {
@@ -259,6 +287,110 @@ window.__ModuleLoader__.load({
         if (S.video === v && v.style.opacity === "0") { try { v.pause(); } catch (e) {} }
       }, 700);
       bump();
+    }
+
+    // ---------------- Stage 4：随歌换节奏的跳舞层 ----------------
+    var DANCE_MIN_CONF = 0.45;   // 节拍置信度低于这个值不显示跳舞层
+    var DANCE_RATE_MIN = 0.7, DANCE_RATE_MAX = 1.45;
+
+    function ensureDanceVideo() {
+      if (S.danceEl) return S.danceEl;
+      var v = document.createElement("video");
+      v.id = "wcds-dance";
+      v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true;
+      v.setAttribute("muted", ""); v.setAttribute("aria-hidden", "true");
+      v.preload = "auto";
+      // 插在 canvas 之前：频谱柱画在跳舞视频之上，页面 UI 又在频谱之上
+      document.body.insertBefore(v, S.canvas || document.body.firstChild);
+      S.danceEl = v;
+      return v;
+    }
+
+    /** 按实时 BPM 选最合适的舞段：优先离得近的，再用播放速度把节奏对齐（限幅 0.7~1.45 倍）。 */
+    function pickDanceClip(bpm) {
+      var best = null;
+      for (var i = 0; i < S.dances.length; i++) {
+        var c = S.dances[i];
+        if (!c || !c.url || !(c.bpm > 0)) continue;
+        var rate = Math.max(DANCE_RATE_MIN, Math.min(DANCE_RATE_MAX, bpm / c.bpm));
+        var err = Math.abs(Math.log((c.bpm * rate) / bpm));
+        if (!best || err < best.err) best = { clip: c, rate: rate, err: err };
+      }
+      return best;
+    }
+
+    /** 把舞蹈视频的拍点相位对齐到实时音乐的拍点。hard=true 直接跳到目标位置；否则偏差大且过了冷却才微调。 */
+    function alignDancePhase(v, clip, d, hard) {
+      try {
+        if (!d || !(d.bpm > 0) || !isFinite(v.duration) || v.duration <= 0) return;
+        var now = Date.now();
+        if (!hard && now - S.danceSeekAt < 3000) return;
+        var period = 60000 / d.bpm;
+        var since = period - d.nextBeatInMs + (now - d.at); // 距上一拍过去了多久（ms）
+        var liveFrac = (((since % period) + period) % period) / period;
+        var clipBeatSec = 60 / clip.bpm; // 视频自身一拍的秒数
+        var curBeats = v.currentTime / clipBeatSec;
+        var curFrac = curBeats - Math.floor(curBeats);
+        var err = liveFrac - curFrac;
+        if (err > 0.5) err -= 1; else if (err < -0.5) err += 1;
+        if (!hard && Math.abs(err) < 0.22) return;
+        var target = v.currentTime + err * clipBeatSec;
+        if (target < 0) target += v.duration; else if (target >= v.duration) target -= v.duration;
+        v.currentTime = target;
+        S.danceSeekAt = now;
+      } catch (e) {}
+    }
+
+    function hideDance() {
+      S.danceVisible = false;
+      // 兜底：窗口在后台/被遮挡时 rAF 会被暂停，透明度淡出不会推进 → 用定时器确保最终隐掉并暂停
+      if (S.danceFadeTimer) return;
+      S.danceFadeTimer = setTimeout(function () {
+        S.danceFadeTimer = 0;
+        if (S.danceVisible || !S.danceEl) return;
+        S.danceOpacity = 0;
+        S.danceEl.style.opacity = "0";
+        try { S.danceEl.pause(); } catch (e) {}
+      }, 900);
+    }
+
+    function updateDance() {
+      var d = S.tempo;
+      var want = !!d && d.active && d.conf >= DANCE_MIN_CONF && d.bpm > 0 &&
+        S.skinOn && !S.cue && S.mode === "native" && S.dances.length > 0;
+      if (!want) { hideDance(); return; }
+      var pick = pickDanceClip(d.bpm);
+      if (!pick) { hideDance(); return; }
+      var v = ensureDanceVideo();
+      var clip = pick.clip;
+      S.danceBaseOpacity = clip.opacity > 0 ? clip.opacity : 0.32;
+      if (S.danceClipId !== clip.id) {
+        S.danceClipId = clip.id;
+        S.danceRate = pick.rate;
+        S.danceVisible = true;
+        S.danceSeekAt = 0;
+        v.src = clip.url;
+        v.onloadeddata = function () {
+          if (S.danceClipId !== clip.id || !S.danceVisible) return;
+          try { v.playbackRate = S.danceRate; } catch (e) {}
+          alignDancePhase(v, clip, S.tempo, true);
+          try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+        };
+      } else {
+        if (Math.abs(pick.rate - S.danceRate) > 0.015) {
+          S.danceRate = pick.rate;
+          try { v.playbackRate = pick.rate; } catch (e) {}
+          alignDancePhase(v, clip, d, false);
+        }
+        if (!S.danceVisible) {
+          S.danceVisible = true;
+          try { v.playbackRate = S.danceRate; } catch (e) {}
+          alignDancePhase(v, clip, d, true);
+          try { var p2 = v.play(); if (p2 && p2.catch) p2.catch(function () {}); } catch (e) {}
+        } else {
+          alignDancePhase(v, clip, d, false);
+        }
+      }
     }
 
     function sourceLabel(v) {
@@ -291,6 +423,31 @@ window.__ModuleLoader__.load({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       var W = window.innerWidth, H = window.innerHeight;
       ctx.clearRect(0, 0, W, H);
+
+      // Stage 4：跳舞层透明度（淡淡地在背景里 + 随拍点轻微脉动；用 JS 逐帧驱动，不用 CSS transition）
+      if (S.danceEl) {
+        var dTarget = 0;
+        if (S.danceVisible && S.skinOn) {
+          dTarget = S.danceBaseOpacity;
+          var td = S.tempo;
+          if (td && td.bpm > 0 && td.active) {
+            var dPeriod = 60000 / td.bpm;
+            var lastBeat = td.at - (dPeriod - td.nextBeatInMs);
+            var dPh = (((Date.now() - lastBeat) % dPeriod) + dPeriod) % dPeriod;
+            dTarget *= 0.8 + 0.5 * Math.exp(-dPh / 150);
+          }
+        }
+        S.danceOpacity += (dTarget - S.danceOpacity) * 0.18;
+        if (S.danceOpacity < 0.004 && !S.danceVisible) S.danceOpacity = 0;
+        S.danceEl.style.opacity = S.danceOpacity.toFixed(3);
+        if (S.danceOpacity === 0 && !S.danceVisible && !S.danceEl.paused) { try { S.danceEl.pause(); } catch (e) {} }
+        // 窗口在后台时 Chromium 可能把视频暂停；回到前台后 rAF 恢复，这里顺手把它拉起来
+        if (S.danceVisible && S.danceEl.paused && Date.now() - S.dancePlayTryAt > 500) {
+          S.dancePlayTryAt = Date.now();
+          try { var pr = S.danceEl.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
+        }
+      }
+
       if (!S.skinOn) return;
 
       if (S.mode === "native" && S.nativeBands) {
@@ -355,6 +512,10 @@ window.__ModuleLoader__.load({
       if (S.statusTimer) { clearTimeout(S.statusTimer); S.statusTimer = 0; }
       if (S.video && S.video.parentNode) S.video.parentNode.removeChild(S.video);
       S.video = null; S.cue = null; S.cueId = null;
+      if (S.danceFadeTimer) { clearTimeout(S.danceFadeTimer); S.danceFadeTimer = 0; }
+      if (S.danceEl && S.danceEl.parentNode) S.danceEl.parentNode.removeChild(S.danceEl);
+      S.danceEl = null; S.danceClipId = null; S.danceVisible = false; S.danceOpacity = 0;
+      S.tempo = null; S.dances = [];
       if (S.canvas && S.canvas.parentNode) S.canvas.parentNode.removeChild(S.canvas);
       S.canvas = null;
       S.ctx2d = null;
