@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
       /* Stage 3 cue：命中歌曲时淡入的全屏视频（在 canvas 之上、#root 之下） */
       "#wcds-video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; transition: opacity .6s ease; background: transparent; display: block; }",
       /* Stage 4：随歌换节奏的跳舞层（淡在背景里，插在 canvas 之前 → 频谱柱画在它上面；透明度由 JS 逐帧驱动） */
-      "#wcds-dance { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; background: transparent; display: block; filter: saturate(.85) brightness(.92); }",
+      "#wcds-dance { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; background: transparent; display: block; filter: saturate(.8) brightness(1.04); }",
       ".wcds-controls { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: flex; gap: 8px; align-items: center; pointer-events: auto; font: 500 12px/1.2 var(--dsw-font-family, system-ui, sans-serif); }",
       ".wcds-btn { padding: 6px 10px; border-radius: 999px; border: 1px solid rgba(127,127,127,.35); background: rgba(127,127,127,.14); color: inherit; cursor: pointer; }",
       ".wcds-btn:hover { background: rgba(127,127,127,.26); }",
@@ -67,7 +67,7 @@ window.__ModuleLoader__.load({
       danceClipId: null,
       danceVisible: false,
       danceOpacity: 0,
-      danceBaseOpacity: 0.32,
+      danceBaseOpacity: 0.16,
       danceFadeTimer: 0,
       dancePlayTryAt: 0,
       status: "",
@@ -341,7 +341,7 @@ window.__ModuleLoader__.load({
       var want = !!(d && d.url && S.skinOn && !S.cue);
       if (!want) { hideDance(); return; }
       var v = ensureDanceVideo();
-      S.danceBaseOpacity = d.opacity > 0 ? d.opacity : 0.32;
+      S.danceBaseOpacity = d.opacity > 0 ? d.opacity : 0.16;
       if (S.danceClipId !== d.id) {
         S.danceClipId = d.id;
         var clipId = d.id;
@@ -390,20 +390,10 @@ window.__ModuleLoader__.load({
       var W = window.innerWidth, H = window.innerHeight;
       ctx.clearRect(0, 0, W, H);
 
-      // Stage 4：跳舞层透明度（淡淡地在背景里 + 随拍点轻微脉动；用 JS 逐帧驱动，不用 CSS transition）
+      // 跳舞层透明度：稳定在基础透明度（不做拍点脉动/闪烁，避免整页跟着晃眼看花），只在显示/隐藏时淡入淡出
       if (S.danceEl) {
-        var dTarget = 0;
-        if (S.danceVisible && S.skinOn) {
-          dTarget = S.danceBaseOpacity;
-          var td = S.tempo;
-          if (td && td.bpm > 0 && td.active) {
-            var dPeriod = 60000 / td.bpm;
-            var lastBeat = td.at - (dPeriod - td.nextBeatInMs);
-            var dPh = (((Date.now() - lastBeat) % dPeriod) + dPeriod) % dPeriod;
-            dTarget *= 0.8 + 0.5 * Math.exp(-dPh / 150);
-          }
-        }
-        S.danceOpacity += (dTarget - S.danceOpacity) * 0.18;
+        var dTarget = (S.danceVisible && S.skinOn) ? S.danceBaseOpacity : 0;
+        S.danceOpacity += (dTarget - S.danceOpacity) * 0.12;
         if (S.danceOpacity < 0.004 && !S.danceVisible) S.danceOpacity = 0;
         S.danceEl.style.opacity = S.danceOpacity.toFixed(3);
         if (S.danceOpacity === 0 && !S.danceVisible && !S.danceEl.paused) { try { S.danceEl.pause(); } catch (e) {} }

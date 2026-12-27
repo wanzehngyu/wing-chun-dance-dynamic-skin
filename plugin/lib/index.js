@@ -362,7 +362,7 @@ export function apply(ctx) {
           list.push({
             id,
             title: c.title || id,
-            opacity: Number(c.opacity) > 0 ? Number(c.opacity) : 0.32,
+            opacity: Number(c.opacity) > 0 ? Number(c.opacity) : 0.16,
             file,
             url: "http://127.0.0.1:" + state.port + "/dance/" + encodeURIComponent(id) + "?v=" + v,
           });

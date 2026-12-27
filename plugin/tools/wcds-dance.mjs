@@ -7,7 +7,7 @@
  * 没绑定过的歌：宿主按 dance.json 的 default（某段舞 id，或默认 "rotate"）兜底 —— rotate 时每次换歌自动轮换下一段。
  *
  * 用法（在项目根目录）：
- *   node plugin/tools/wcds-dance.mjs add --video <舞步片段.mp4> [--id <id>] [--title "名字"] [--opacity 0.32]
+ *   node plugin/tools/wcds-dance.mjs add --video <舞步片段.mp4> [--id <id>] [--title "名字"] [--opacity 0.16]
  *   node plugin/tools/wcds-dance.mjs bind --song <歌.mp3> --dance <舞段id> [--id <songId>] [--title "歌名"] [--threshold 0.72]
  *   node plugin/tools/wcds-dance.mjs unbind --song <songId>
  *   node plugin/tools/wcds-dance.mjs list
@@ -86,7 +86,7 @@ function cmdAdd(args) {
   const dir = args.dir ? path.resolve(String(args.dir)) : defaultDanceDir();
   const id = typeof args.id === "string" ? args.id : path.basename(videoPath, path.extname(videoPath));
   const title = typeof args.title === "string" ? args.title : id;
-  const opacity = Number(args.opacity) > 0 ? Number(args.opacity) : 0.32;
+  const opacity = Number(args.opacity) > 0 ? Number(args.opacity) : 0.16;
   const manifest = readManifest(dir);
   const entry = { id, title, file: videoPath, opacity };
   const i = manifest.dances.findIndex((c) => c.id === id);
@@ -171,7 +171,7 @@ function cmdList(args) {
   if (!m.dances.length) console.log("（还没有舞段）");
   for (const c of m.dances) {
     const ok = c.file && fs.existsSync(path.resolve(dir, c.file)) ? "视频✓" : "视频✗";
-    console.log(`- 舞段 ${c.id}  《${c.title || c.id}》  opacity=${c.opacity || 0.32}  ${ok}  → ${c.file}`);
+    console.log(`- 舞段 ${c.id}  《${c.title || c.id}》  opacity=${c.opacity || 0.16}  ${ok}  → ${c.file}`);
   }
   if (!m.songs.length) console.log("（还没有绑定歌曲）");
   for (const s of m.songs) {

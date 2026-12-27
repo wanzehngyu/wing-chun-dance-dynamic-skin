@@ -20,7 +20,7 @@ dsh web
 | `lib/index.js` | 宿主（Node）入口：自动编译/拉起原生采集 helper，起 `127.0.0.1:7891` 本地音频桥（SSE `/stream`、`/status`、`/ctl?source=...`、`/ctl?reload=1`、`/ctl?cue=<id>|stop`、`/video/<id>`），并做 cue 指纹滑动匹配 |
 | `lib/fp.js` | 音频指纹/匹配算法（与 Swift helper 同一套 64 段对数频段；15fps × 32 维去均值单位向量；`bestMatch` 滑动余弦） |
 | `lib/tempo.js` | 实时节拍估计：低频加权谱通量 onset → 60Hz 重采样 → 60..180 BPM 梳状搜索 + 倍频消歧 + 拍点网格扫描相位（每 0.5s 输出 `{bpm, conf, active, energy, nextBeatInMs, at}`） |
-| `lib/client.js` | 浏览器半边：优先连本机音频桥（原生采集），连不上再回退 `getDisplayMedia`，最后是演示频谱；`shell.overlay` 浮层控件 + body 级 canvas + cue 视频淡入层 `#wcds-video` + Stage 5 背景跳舞层 `#wcds-dance`（`event: dance` 换舞段视频、淡入淡出、拍点脉动、专属 cue 让位） |
+| `lib/client.js` | 浏览器半边：优先连本机音频桥（原生采集），连不上再回退 `getDisplayMedia`，最后是演示频谱；`shell.overlay` 浮层控件 + body 级 canvas + cue 视频淡入层 `#wcds-video` + Stage 5 背景跳舞层 `#wcds-dance`（`event: dance` 换舞段视频、淡入淡出、定值透明度 0.15/0.16 无脉动、专属 cue 让位） |
 | `tools/wcds-cue.mjs` | 命令行：`build / list / remove`，用 ffmpeg 解码歌曲 → 建指纹 → 登记到 `~/.dsh/wcds-cues/cues.json` |
 | `tools/wcds-dance.mjs` | 命令行：`add` 登记舞步片段 / `bind --song --dance` 歌曲指纹绑定舞段 / `unbind` / `default` 兜底 / `list` / `remove`（`~/.dsh/wcds-dance/dance.json` + `songs/*.fp.json`） |
 | `native/macos/wcds-audio.swift` | 原生采集 helper：Core Audio process tap（系统输出）+ AVAudioEngine（麦克风），输出 64 段频谱 JSON 行 |
@@ -42,7 +42,7 @@ dsh web
 - [x] Stage 2（纯前端版）：`getDisplayMedia({video:true,audio:true})` → `AnalyserNode` → 64 对数频段
 - [x] Stage 2（原生版 · macOS）：Swift helper（Core Audio system tap + 麦克风）→ Node 宿主 SSE 桥 → 客户端 canvas；免屏幕共享弹窗，网页端/桌面端（Electron）都用同一套
 - [x] Stage 3 cue：本地音频指纹 + 滑动匹配 + SSE `event: cue` → 客户端全屏视频淡入（`~/.dsh/wcds-cues/cues.json`，`tools/wcds-cue.mjs` 制作）
-- [x] Stage 4 实时节拍：`tempo.js` 实时 BPM/拍点 → SSE `event: tempo` → 背景跳舞层的拍点脉动
+- [x] Stage 4 实时节拍：`tempo.js` 实时 BPM/拍点 → SSE `event: tempo`（拍点脉动已按反馈去掉，避免整页闪烁；事件仍在，供以后使用）
 - [x] Stage 5 歌 → 舞段：同一素材的不同舞步片段 + 歌曲指纹绑定（`wcds-dance.mjs add/bind`）→ 宿主指纹命中发 SSE `event: dance` → 客户端 `#wcds-dance` 淡背景换舞段；未绑定歌兜底轮换（`default` 或默认 `rotate`）、停歌淡出、看门狗收敛（`~/.dsh/wcds-dance/dance.json`，`/dance/<id>` 流式播放）
 - [ ] Stage 2（原生版 · Windows）：WASAPI loopback helper（本机无法测试，待有 Windows 环境）
 

@@ -7,3 +7,6 @@ node_modules/
 *.log
 # 原生 helper 编译产物（宿主首次启动时自动用 swiftc 编译）
 plugin/native/macos/bin/
+
+# 用户提供的原始舞步素材（本地登记到 ~/.dsh/wcds-dance，不入库）
+/视频节点_*.mp4
