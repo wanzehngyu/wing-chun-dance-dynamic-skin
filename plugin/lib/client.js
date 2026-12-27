@@ -59,16 +59,15 @@ window.__ModuleLoader__.load({
       video: null,         // cue 视频元素（懒创建）
       cueId: null,
       cue: null,
-      // Stage 4：随歌换节奏的跳舞层
-      dances: [],          // [{ id, title, bpm, opacity, url }]（来自 /status）
-      tempo: null,         // 最新节拍快照 { bpm, conf, active, energy, nextBeatInMs, at }
+      // Stage 5：歌 → 舞段 的跳舞层（事件驱动：宿主 event: dance {type:"play"|"stop"}）
+      dances: [],          // [{ id, title, opacity, url }]（来自 /status）
+      tempo: null,         // 最新节拍快照 { bpm, conf, active, energy, nextBeatInMs, at }（只用来做拍点脉动）
+      danceCurrent: null,  // 当前应展示的舞段 { id, title, url, opacity, songId, songTitle, fallback }
       danceEl: null,       // <video id="wcds-dance">
       danceClipId: null,
-      danceRate: 1,
       danceVisible: false,
       danceOpacity: 0,
       danceBaseOpacity: 0.32,
-      danceSeekAt: 0,
       danceFadeTimer: 0,
       dancePlayTryAt: 0,
       status: "",
@@ -199,7 +198,11 @@ window.__ModuleLoader__.load({
               }
               S.dances = (j && Array.isArray(j.dances)) ? j.dances : [];
               if (j && j.tempo && j.tempo.bpm > 0) S.tempo = j.tempo;
-              updateDance();
+              S.danceCurrent = (j && j.dance && j.dance.url) ? {
+                id: j.dance.dance, title: j.dance.title, url: j.dance.url, opacity: j.dance.opacity,
+                songId: j.dance.songId, songTitle: j.dance.songTitle, fallback: j.dance.fallback
+              } : null;
+              syncDance();
             }).catch(function () {});
           } catch (e) {}
           bump();
@@ -230,8 +233,21 @@ window.__ModuleLoader__.load({
           var d;
           try { d = JSON.parse(ev.data); } catch (e) { return; }
           if (!d || typeof d.bpm !== "number") return;
-          S.tempo = d;
-          updateDance();
+          S.tempo = d; // 只用于拍点脉动
+        });
+        es.addEventListener("dance", function (ev) {
+          var d;
+          try { d = JSON.parse(ev.data); } catch (e) { return; }
+          if (!d) return;
+          if (d.type === "play" && d.url) {
+            S.danceCurrent = d;
+            if (d.songId && d.songId !== "manual") {
+              setStatus("🎵 识别到《" + (d.songTitle || d.songId) + "》→ 背景舞步换成「" + (d.title || d.id) + "」");
+            }
+          } else if (d.type === "stop") {
+            S.danceCurrent = null;
+          }
+          syncDance();
         });
       } catch (e) {}
     }
@@ -244,6 +260,8 @@ window.__ModuleLoader__.load({
       if (S.video) { try { S.video.pause(); } catch (e) {} S.video.style.opacity = "0"; }
       S.cue = null; S.cueId = null;
       S.tempo = null;
+      S.danceCurrent = null;
+      syncDance();
       hideDance();
       if (S.danceEl) { try { S.danceEl.pause(); } catch (e) {} S.danceOpacity = 0; S.danceEl.style.opacity = "0"; S.danceClipId = null; }
     }
@@ -262,7 +280,8 @@ window.__ModuleLoader__.load({
     }
 
     function showCue(d) {
-      hideDance(); // 命中歌曲的专属 cue 优先于通用跳舞层
+      S.cue = d;
+      syncDance(); // 全屏专属 cue 优先：跳舞层先淡出让位
       if (!d.video) { setStatus("识别到《" + (d.title || d.id) + "》，但这条 cue 没有配视频"); return; }
       var v = ensureCueVideo();
       if (S.cueId !== d.id || v.src !== d.video) {
@@ -272,7 +291,6 @@ window.__ModuleLoader__.load({
       try { v.currentTime = 0; } catch (e) {}
       v.style.opacity = "1";
       try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
-      S.cue = d;
       setStatus("🎬 识别到《" + (d.title || d.id) + "》→ 播放跳舞视频");
       bump();
     }
@@ -280,6 +298,7 @@ window.__ModuleLoader__.load({
     function hideCue() {
       S.cue = null;
       S.cueId = null;
+      syncDance(); // 专属 cue 结束，若还有跳舞层要放就接回来
       var v = S.video;
       if (!v) return;
       v.style.opacity = "0";
@@ -289,10 +308,7 @@ window.__ModuleLoader__.load({
       bump();
     }
 
-    // ---------------- Stage 4：随歌换节奏的跳舞层 ----------------
-    var DANCE_MIN_CONF = 0.45;   // 节拍置信度低于这个值不显示跳舞层
-    var DANCE_RATE_MIN = 0.7, DANCE_RATE_MAX = 1.45;
-
+    // ---------------- Stage 5：歌 → 舞段的跳舞层（淡在频谱柱后面） ----------------
     function ensureDanceVideo() {
       if (S.danceEl) return S.danceEl;
       var v = document.createElement("video");
@@ -304,41 +320,6 @@ window.__ModuleLoader__.load({
       document.body.insertBefore(v, S.canvas || document.body.firstChild);
       S.danceEl = v;
       return v;
-    }
-
-    /** 按实时 BPM 选最合适的舞段：优先离得近的，再用播放速度把节奏对齐（限幅 0.7~1.45 倍）。 */
-    function pickDanceClip(bpm) {
-      var best = null;
-      for (var i = 0; i < S.dances.length; i++) {
-        var c = S.dances[i];
-        if (!c || !c.url || !(c.bpm > 0)) continue;
-        var rate = Math.max(DANCE_RATE_MIN, Math.min(DANCE_RATE_MAX, bpm / c.bpm));
-        var err = Math.abs(Math.log((c.bpm * rate) / bpm));
-        if (!best || err < best.err) best = { clip: c, rate: rate, err: err };
-      }
-      return best;
-    }
-
-    /** 把舞蹈视频的拍点相位对齐到实时音乐的拍点。hard=true 直接跳到目标位置；否则偏差大且过了冷却才微调。 */
-    function alignDancePhase(v, clip, d, hard) {
-      try {
-        if (!d || !(d.bpm > 0) || !isFinite(v.duration) || v.duration <= 0) return;
-        var now = Date.now();
-        if (!hard && now - S.danceSeekAt < 3000) return;
-        var period = 60000 / d.bpm;
-        var since = period - d.nextBeatInMs + (now - d.at); // 距上一拍过去了多久（ms）
-        var liveFrac = (((since % period) + period) % period) / period;
-        var clipBeatSec = 60 / clip.bpm; // 视频自身一拍的秒数
-        var curBeats = v.currentTime / clipBeatSec;
-        var curFrac = curBeats - Math.floor(curBeats);
-        var err = liveFrac - curFrac;
-        if (err > 0.5) err -= 1; else if (err < -0.5) err += 1;
-        if (!hard && Math.abs(err) < 0.22) return;
-        var target = v.currentTime + err * clipBeatSec;
-        if (target < 0) target += v.duration; else if (target >= v.duration) target -= v.duration;
-        v.currentTime = target;
-        S.danceSeekAt = now;
-      } catch (e) {}
     }
 
     function hideDance() {
@@ -354,41 +335,26 @@ window.__ModuleLoader__.load({
       }, 900);
     }
 
-    function updateDance() {
-      var d = S.tempo;
-      var want = !!d && d.active && d.conf >= DANCE_MIN_CONF && d.bpm > 0 &&
-        S.skinOn && !S.cue && S.mode === "native" && S.dances.length > 0;
+    /** 根据「当前舞段 + 开关 + 是否有专属 cue」决定跳舞层是显示还是淡出；换歌（换舞段）时切换视频源。 */
+    function syncDance() {
+      var d = S.danceCurrent;
+      var want = !!(d && d.url && S.skinOn && !S.cue);
       if (!want) { hideDance(); return; }
-      var pick = pickDanceClip(d.bpm);
-      if (!pick) { hideDance(); return; }
       var v = ensureDanceVideo();
-      var clip = pick.clip;
-      S.danceBaseOpacity = clip.opacity > 0 ? clip.opacity : 0.32;
-      if (S.danceClipId !== clip.id) {
-        S.danceClipId = clip.id;
-        S.danceRate = pick.rate;
-        S.danceVisible = true;
-        S.danceSeekAt = 0;
-        v.src = clip.url;
+      S.danceBaseOpacity = d.opacity > 0 ? d.opacity : 0.32;
+      if (S.danceClipId !== d.id) {
+        S.danceClipId = d.id;
+        var clipId = d.id;
         v.onloadeddata = function () {
-          if (S.danceClipId !== clip.id || !S.danceVisible) return;
-          try { v.playbackRate = S.danceRate; } catch (e) {}
-          alignDancePhase(v, clip, S.tempo, true);
+          if (S.danceClipId !== clipId || !S.danceCurrent || S.cue || !S.skinOn) return;
           try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
         };
+        v.src = d.url;
+        S.danceVisible = true;
       } else {
-        if (Math.abs(pick.rate - S.danceRate) > 0.015) {
-          S.danceRate = pick.rate;
-          try { v.playbackRate = pick.rate; } catch (e) {}
-          alignDancePhase(v, clip, d, false);
-        }
-        if (!S.danceVisible) {
-          S.danceVisible = true;
-          try { v.playbackRate = S.danceRate; } catch (e) {}
-          alignDancePhase(v, clip, d, true);
+        S.danceVisible = true;
+        if (v.paused && v.readyState >= 2) {
           try { var p2 = v.play(); if (p2 && p2.catch) p2.catch(function () {}); } catch (e) {}
-        } else {
-          alignDancePhase(v, clip, d, false);
         }
       }
     }
@@ -515,7 +481,7 @@ window.__ModuleLoader__.load({
       if (S.danceFadeTimer) { clearTimeout(S.danceFadeTimer); S.danceFadeTimer = 0; }
       if (S.danceEl && S.danceEl.parentNode) S.danceEl.parentNode.removeChild(S.danceEl);
       S.danceEl = null; S.danceClipId = null; S.danceVisible = false; S.danceOpacity = 0;
-      S.tempo = null; S.dances = [];
+      S.tempo = null; S.dances = []; S.danceCurrent = null;
       if (S.canvas && S.canvas.parentNode) S.canvas.parentNode.removeChild(S.canvas);
       S.canvas = null;
       S.ctx2d = null;
@@ -555,7 +521,7 @@ window.__ModuleLoader__.load({
           h("button", {
             className: "wcds-btn",
             type: "button",
-            onClick: function () { S.skinOn = !S.skinOn; bump(); }
+            onClick: function () { S.skinOn = !S.skinOn; syncDance(); bump(); }
           }, S.skinOn ? "🎵 频谱：开" : "🎵 频谱：关"),
           srcBtn,
           fallbackBtn

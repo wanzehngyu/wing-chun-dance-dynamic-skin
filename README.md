@@ -19,11 +19,11 @@ wing-chun-dance-dynamic-skin/
 │  ├─ lib/
 │  │  ├─ index.js          宿主（Node）：编译/拉起原生 helper + 127.0.0.1:7891 音频桥（SSE）+ cue 匹配 + 节拍广播
 │  │  ├─ fp.js             音频指纹的共享算法（64 段对数频段 → 15fps×32 维单位向量 → 滑动余弦匹配）
-│  │  ├─ tempo.js          实时节拍估计（ONSet → BPM 搜索 + 倍频消歧 + 拍点相位 nextBeatInMs）
-│  │  └─ client.js         浏览器半边：canvas 频谱层 + shell.overlay 控件 + cue 视频淡入层 + 随歌跳舞层
+│  │  ├─ tempo.js          实时节拍估计（给背景跳舞层做拍点脉动；不再用于选段/调速）
+│  │  └─ client.js         浏览器半边：canvas 频谱层 + shell.overlay 控件 + cue 视频淡入层 + 背景跳舞层
 │  ├─ tools/
 │  │  ├─ wcds-cue.mjs      命令行：给一首歌建指纹 + 登记「歌 → 视频」cue（依赖 ffmpeg 解码）
-│  │  └─ wcds-dance.mjs    命令行：登记「通用舞段（自带 BPM）」，自动从视频音轨估 BPM 或手动 --bpm
+│  │  └─ wcds-dance.mjs    命令行：add 登记舞步片段 / bind 把某首歌绑定到某段舞（建歌指纹）/ default 设兜底 / list / remove
 │  └─ native/macos/
 │     ├─ wcds-audio.swift   原生采集 helper：Core Audio process tap（系统输出）+ AVAudioEngine（麦克风）
 │     ├─ README.md          helper 协议 / 权限 / 手动测试
@@ -40,7 +40,8 @@ wing-chun-dance-dynamic-skin/
 - [x] 2026-12-27：Stage 2 原生版（macOS）—— `plugin/native/macos/wcds-audio.swift`（Core Audio process tap 抓系统输出 + AVAudioEngine 抓麦克风）→ 宿主 SSE 桥 `127.0.0.1:7891` → 客户端 canvas；免 Chrome 共享弹窗，网页端/桌面端通用（见 `docs/stage2-screenshot.png`）
 - [x] 2026-12-27：桌面端（Electron，DeepSeek Harness 0.4.0-rc.1）实测通过：装进 `~/.dsh/profiles/desktop`、免共享弹窗、系统输出与麦克风两路都能驱动频谱；修了一个跨源白名单问题（桌面端页面 scheme 是 `dsh-app://app`，之前被 403 挡掉）。见 `docs/stage2-desktop-screenshot.png`
 - [x] 2026-12-27：Stage 3 cue —— 本地音频指纹（`lib/fp.js`）+ 滑动余弦匹配（宿主每 1s 匹配一次，连续 2 次 ≥ 阈值命中）+ SSE `event: cue` → 客户端淡入全屏 `<video>`（在 UI 之下、频谱之上）；`plugin/tools/wcds-cue.mjs` 建指纹/登记 cue；`/video/<id>` 支持 Range 流式播放。用合成测试歌 + ffmpeg 测试视频在桌面端端到端验证通过（见 `docs/stage3-screenshot.png`）
-- [x] 2026-12-27：Stage 4 随歌换节奏的跳舞层 —— `lib/tempo.js` 实时估 BPM + 拍点相位（SSE `event: tempo`）；`tools/wcds-dance.mjs` 登记「自带 BPM 的通用舞段」（`~/.dsh/wcds-dance/dance.json`，`/dance/<id>` 流式播放）；客户端 `#wcds-dance` 以低透明度淡在频谱柱后面的背景里，按实时 BPM 选段 + `playbackRate` 调速 + 拍点相位对齐；停歌淡出、命中专属 cue 时让位。合成歌 92→148 BPM 切歌端到端验证通过（见 `docs/stage4-screenshot.png`）
+- [x] 2026-12-27：Stage 4 实时节拍估计（`lib/tempo.js`，SSE `event: tempo`，背景跳舞层的拍点脉动在用）—— 原「按 BPM 选段 + 调速」的版本已按需求澄清改为 Stage 5 的「歌 → 舞段」模型
+- [x] 2026-12-27：Stage 5 歌 → 舞段（不同歌跳不同舞步）—— 同一份舞段素材（如「我俩天下第一好」陶俑视频切出的几段舞步）登记进 `~/.dsh/wcds-dance/dance.json`，用 `wcds-dance.mjs bind` 给歌曲建指纹并绑定舞段；宿主用和 Stage 3 同一套指纹匹配识别在放的歌 → SSE `event: dance` `{type:"play", id, url, ...}` → 客户端背景跳舞层 `#wcds-dance`（淡在频谱柱后面、`opacity≈0.32` + 拍点脉动）换视频源；没绑定的歌按 `default`（默认 `rotate`）每次换歌轮换下一段舞；停歌 4–5s 淡出暂停；帧流停滞 1.5s 由看门狗兜底收掉。合成 3 首测试歌 + 2 段测试舞步端到端验证通过（见 `docs/stage5-screenshot.png`）
 - [ ] Stage 2 原生版（Windows）—— WASAPI loopback helper（本机是 Apple Silicon Mac mini，没法本地测；等有 Windows 机器再写/验）
 
 ![Stage 1 截图](docs/stage1-screenshot.png)
@@ -59,9 +60,9 @@ wing-chun-dance-dynamic-skin/
 
 > 截图 4（Stage 3 cue，桌面端）：播放测试歌命中指纹后，全屏测试视频（testsrc2 彩条）作为壁纸层淡入，UI 面板变透明透出视频；歌停后 4s 内自动淡出并暂停（实测 opacity 1→0、paused=true）。
 
-![Stage 4 跳舞层截图](docs/stage4-screenshot.png)
+![Stage 5 歌→舞步截图](docs/stage5-screenshot.png)
 
-> 截图 5（Stage 4 跳舞层，桌面端）：播 92 BPM 测试歌时，测试舞段以低透明度（≈0.26–0.32，随拍点轻微脉动）淡在背景里、频谱柱画在它上面（`#wcds-dance` 在 canvas 之前）；切到 148 BPM 歌后自动提速到 1.23×，停歌后淡出并暂停。
+> 截图 5（Stage 5 歌 → 舞步，桌面端）：播放绑定了舞步 A 的测试歌时，宿主指纹命中（score 0.94–0.97）→ 背景换成舞步 A 的淡色视频（opacity≈0.28–0.32、频谱柱画在它上面），右下角提示「识别到《绑定的测试歌A》→ 背景舞步换成「舞步A（测试）」」；切到未绑定的歌 → 自动轮换到舞步 B；停歌 4–5s 后淡出并暂停（opacity 0、paused=true）。
 
 ## Stage 3：歌 → 跳舞视频 cue
 
@@ -85,22 +86,33 @@ node plugin/tools/wcds-cue.mjs remove --id yongchun-dj
 - 本仓库不附带真实歌曲/视频；本机 `~/.dsh/wcds-cues/` 里放了一套**合成测试用**的 `test-song.wav`（24s 合成旋律）+ `test-dance.mp4`（ffmpeg testsrc2 彩条）+ `test-dance.fp.json`，用 `afplay ~/.dsh/wcds-cues/test-song.wav` 就能复现截图 4。
 - 校准数据（合成测试）：同一首歌任意 2–3s 窗口 score=1.000；另一首结构相似的合成歌最高 0.60–0.64，默认阈值 0.72 留了余量。真实歌曲经扬声器/麦克风拾音会掉一些分，需要按需调 `threshold`。
 
-## Stage 4：随歌换节奏的跳舞层（任意歌曲都能跟着跳）
+## Stage 5：歌 → 舞段（不同歌跳不同舞步）
 
-和 Stage 3 不同：cue 是「某首歌 → 专属视频」（精确指纹）；Stage 4 是「**任何**在放的歌 → 一批通用舞段里挑最合拍的，并跟着歌的拍速变快/变慢」（实时估 BPM，不需要预知曲目）。
+需求模型：**同一份舞段素材（比如「我俩天下第一好」两个陶俑的跳舞视频切出来的几段不同舞步）**，每首歌对应其中一段 —— 放 A 歌背景淡淡地跳 A 舞步，切到 B 歌换成 B 舞步，动作跟着歌换；没绑定过的歌就自动轮换下一段。跳舞层在频谱柱后面（`<video id="wcds-dance">` 插在 canvas 之前），默认 `opacity 0.32` 并随拍点轻微脉动，命中 Stage 3 的全屏专属 cue 时让位；停歌后 4–5s 淡出并暂停。
 
 ```bash
-# 登记一段舞：--bpm auto 会用视频自带音轨离线估 BPM；视频没音轨就手动给 --bpm <数字>
-node plugin/tools/wcds-dance.mjs add --video "/path/跳舞视频.mp4" --id dance-a --title "某段舞" --bpm auto
+# 1) 登记舞步片段（一段一个视频；同一个素材可以切几段不同动作分别登记）
+node plugin/tools/wcds-dance.mjs add --video "/path/舞步1.mp4" --id step1 --title "舞步1"
+node plugin/tools/wcds-dance.mjs add --video "/path/舞步2.mp4" --id step2 --title "舞步2"
+
+# 2) 把一首歌绑定到某段舞（ffmpeg 解码 → 建指纹 → 存 ~/.dsh/wcds-dance/songs/<songId>.fp.json）
+node plugin/tools/wcds-dance.mjs bind --song "/path/咏春DJ版.mp3" --dance step1 --id yongchun-dj --title "咏春 DJ 版"
+node plugin/tools/wcds-dance.mjs bind --song "/path/另一首.mp3" --dance step2 --id other --title "另一首"
+
+# 3) 可选：兜底设置（默认 rotate = 识别不到的歌每次换歌轮换下一段；也可以指定某段舞永远兜底）
+node plugin/tools/wcds-dance.mjs default --id rotate
 node plugin/tools/wcds-dance.mjs list
-node plugin/tools/wcds-dance.mjs remove --id dance-a
 curl "http://127.0.0.1:7891/ctl?reload=1"    # 热重载（不用重启 App）
 ```
 
-- 工作流：宿主对 30Hz 帧喂 `tempo.js`（低频加权谱通量 onset → 60Hz 重采样 → 60..180 BPM 梳状搜索 + 倍频消歧（一半速度能量 ≥50% 时折回，慢歌不会被当倍速）→ 最近 3.5s 拍点网格扫描求相位），每 0.5s 通过 SSE 发一条 `event: tempo` `{bpm, conf, active, energy, nextBeatInMs, at}`，`/status` 里也有 `tempo` 与 `dances`。
-- 客户端 `#wcds-dance`：`<video muted loop playsinline>` 插在 canvas 之前（所以频谱柱在它上面、UI 又在频谱之上），默认 `opacity 0.32`（每条舞段可配 `opacity`），叠一个随拍点衰减的轻微脉动；没声/置信度 <0.45/关频谱/命中专属 cue 时淡出；窗口在后台 rAF 被暂停时用定时器兜底淡出并暂停。
-- 匹配规则：`rate = clamp(liveBpm / clipBpm, 0.7, 1.45)`，挑 `|ln(clip.bpm*rate / liveBpm)|` 最小的舞段；同段内 BPM 变化 >1.5% 就改 `playbackRate`；新起播/调速时把视频跳到拍点相位对齐的位置（`nextBeatInMs`），运行中偏差 >0.22 拍且冷却 3s 才微调（≤半拍）。想有「慢版/快版」的差别就 `add` 多段不同 bpm 的舞。
-- 校准（合成鼓点歌 80–165 BPM，离线）：BPM 估计误差 ≤1.5%，conf 0.76–0.95，拍点相位误差中位数 12–80 ms；100→150 BPM 切歌 ~3s 跟上。桌面端实测：92 BPM 歌 → 舞段 `rate 0.79`；切 148 BPM → `rate 1.23`；停歌 → 淡出暂停。
+- 宿主：`~/.dsh/wcds-dance/dance.json` = `{ default, dances:[{id,title,file,opacity}], songs:[{id,title,dance,fp,threshold}] }`。实时频谱每 1s 拿最近 3s 特征窗口和每首绑定歌的指纹做滑动余弦匹配（和 Stage 3 的 cue 同一套 `fp.js`），连续 2 次 ≥ `threshold`（默认 0.72）命中 → SSE `event: dance` `{type:"play", id, url, opacity, songId, songTitle, fallback:false}`；连续 4 次掉到阈值以下（或静音）→ 判定歌曲结束，若还有声音进入兜底（`default` 指定的舞段，或 `rotate` 轮换且避开上一段），没声音则 `{type:"stop"}`。兜底判定：最近 4.5s 内有声音帧；帧流停 > 1.5s 由看门狗按“没声音”收掉（静默时系统 tap 可能不再送帧）。`/status` 里有 `dance`（当前舞段）、`danceSongs`、`danceSongScores`；调试可 `curl "http://127.0.0.1:7891/ctl?dance=step1"` / `?dance=stop`。
+- 客户端：收到 `dance play` → 换 `#wcds-dance` 的 `src` 并播放，`dance stop` → 淡出并暂停；`/status` 同步（刷新页面不丢）；拍点脉动仍用 `event: tempo`。
+- 实测（合成 3 首歌 + 2 段测试舞步）：绑定歌 song-a 播放 3–4s 指纹命中（score 0.94–0.97）→ 背景切到舞步 A（CDP: `paused:false`、`opacity≈0.28`）；停歌 4s 清空并淡出（`opacity 0`、`paused:true`）；未绑定歌 song-b → 兜底轮换到舞步 B（不与上一段重复）；再换未绑定歌 song-u → 轮换回舞步 A。
+- 当前限制：「未知歌换歌轮换」要两首歌之间有短暂安静（静音间隙）才会触发；连续无缝串烧（中间一直有声音）时不会识别换歌，会一直放同一段兜底舞，除非把歌 `bind` 进来。
+
+## Stage 4：实时节拍估计（tempo.js，背景跳舞层的拍点脉动用）
+
+`lib/tempo.js` 实时估 BPM + 拍点相位（低频加权谱通量 onset → 60..180 BPM 梳状搜索 + 倍频消歧 → 最近 3.5s 拍点网格扫描求相位），每 0.5s 通过 SSE 发 `event: tempo` `{bpm, conf, active, energy, nextBeatInMs, at}`。客户端只拿它给跳舞层叠一层随拍点衰减的轻微脉动（`0.8+0.5·e^(-Δt/150ms)`）；不再用 BPM 选段或调 `playbackRate`（那是需求澄清前的旧设计）。
 
 ## 安装（本地）
 

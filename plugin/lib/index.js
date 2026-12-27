@@ -16,7 +16,10 @@
  *        GET /video/<id>        → 按 Range 流式返回 cue 配的本地视频
  *   3. Stage 3 cue：把实时频谱帧降采样成 15fps × 32 维特征，和 ~/.dsh/wcds-cues 里每条指纹
  *      做滑动余弦匹配；连续命中 → SSE 通知客户端播视频；分数掉下去/静音持续几秒 → 发 stop。
- *   4. 插件卸载时（ctx.effect 的 disposer）关服务、杀 helper。
+ *   4. Stage 5「歌 → 舞段」：把 ~/.dsh/wcds-dance/dance.json 里绑定到某首歌的舞段（同一素材的不同舞步片段）
+ *      用同一套指纹匹配识别；命中 → SSE `event: dance` {type:"play", id, url, ...}；识别不到的歌 → 兜底轮换舞段；
+ *      停歌 → {type:"stop"}。
+ *   5. 插件卸载时（ctx.effect 的 disposer）关服务、杀 helper。
  *
  * 目前原生采集只在 macOS 上启用（Windows 需要另写 WASAPI loopback helper）。
  */
@@ -110,8 +113,11 @@ export function apply(ctx) {
       port: DEFAULT_PORT,
       cueActive: null, // { id, title, since }
       cueScores: {},
-      tempo: { bpm: 0, conf: 0, active: false, energy: 0, nextBeatInMs: 0, at: 0 }, // Stage 4：实时节拍快照
-      dances: [], // Stage 4：舞段清单（status 里给客户端）
+      tempo: { bpm: 0, conf: 0, active: false, energy: 0, nextBeatInMs: 0, at: 0 }, // 实时节拍快照（给跳舞层做拍点脉动）
+      dances: [], // 舞段清单（status 里给客户端）
+      danceSongs: [], // 歌 → 舞段 绑定清单
+      danceActive: null, // 当前在放的舞段
+      danceSongScores: {},
     };
     /** SSE 客户端集合 */
     const clients = new Set();
@@ -125,8 +131,18 @@ export function apply(ctx) {
     let activeMisses = 0;
     const cueRuntime = new Map(); // id -> { hit, cooldownUntil }
 
-    // ---------- Stage 4：随歌换节奏的跳舞层运行时 ----------
-    let dances = []; // [{ id, title, bpm, opacity, file, url }]
+    // ---------- Stage 5：歌 → 舞段 运行时 ----------
+    let dances = [];        // [{ id, title, opacity, file, url }]
+    let danceSongs = [];    // [{ id, title, dance, threshold, ref, refFrames }]
+    let danceDefault = "rotate"; // 兜底：某个舞段 id，或 "rotate"（未知歌时轮换）
+    let activeDanceSong = null;
+    let danceSongMisses = 0;
+    let danceActive = null; // { dance, title, url, opacity, songId, songTitle, fallback, since }
+    let fallbackArmed = false;
+    let rotateIdx = 0;
+    let lastDanceId = null; // 上一段放过的舞（兜底轮换时避开它，保证换歌换舞步）
+    let lastLoudAt = 0;
+    const danceSongRuntime = new Map(); // songId -> { hit, cooldownUntil }
     const tempoTracker = createTempoTracker({
       every: 15, // 30Hz 帧 → 每 0.5s 出一次节拍快照
       // 静音门限和 helper 的 自动切源 规则一致：mic 源的底噪 ~0.033，要高一点才算真的有声音
@@ -176,8 +192,9 @@ export function apply(ctx) {
           state.rms = typeof frame.rms === "number" ? frame.rms : 0;
           state.lastFrameAt = Date.now();
           state.restartCount = 0;
+          if (state.rms >= (state.source === "mic" ? 0.05 : 0.008)) lastLoudAt = Date.now();
           broadcast(line);
-          cueOnFrame(frame);
+          matchOnFrame(frame);
           tempoOnFrame(frame);
         }
       });
@@ -281,10 +298,10 @@ export function apply(ctx) {
       activeCue = null; state.cueActive = null;
       broadcastEvent("cue", { type: "stop" });
     }
-    function runCueMatch() {
-      if (!cues.length) return;
+    /** 最近 3s 的实时特征窗口（cue 与 dance 歌指纹共用；不够 2s 返回 null）。 */
+    function liveWindow() {
       const w = Math.min(liveFeats.length, CUE_WINDOW_FRAMES);
-      if (w < CUE_MIN_FRAMES) return;
+      if (w < CUE_MIN_FRAMES) return null;
       const start = liveFeats.length - w;
       let valid = 0;
       for (let i = start; i < liveFeats.length; i++) if (liveFeats[i]) valid++;
@@ -293,6 +310,13 @@ export function apply(ctx) {
       if (!silent) {
         for (let t = 0; t < w; t++) { const f = liveFeats[start + t]; if (f) flat.set(f, t * DIMS); }
       }
+      return { w, flat, silent };
+    }
+    function runCueMatch() {
+      if (!cues.length) return;
+      const win = liveWindow();
+      if (!win) return;
+      const w = win.w, flat = win.flat, silent = win.silent;
       const now = Date.now();
       for (const cue of cues) {
         let score = 0;
@@ -313,8 +337,7 @@ export function apply(ctx) {
         }
       }
     }
-    function cueOnFrame(frame) {
-      if (!cues.length) return;
+    function matchOnFrame(frame) {
       liveSkip = !liveSkip;
       if (liveSkip) return; // 30fps → 15fps
       let feat = null;
@@ -322,25 +345,23 @@ export function apply(ctx) {
       liveFeats.push(feat);
       if (liveFeats.length > 600) liveFeats.shift();
       framesSinceCheck += 1;
-      if (framesSinceCheck >= CUE_CHECK_EVERY) { framesSinceCheck = 0; runCueMatch(); }
+      if (framesSinceCheck >= CUE_CHECK_EVERY) { framesSinceCheck = 0; runCueMatch(); runDanceMatch(); }
     }
 
-    // ---------- 1.6 Stage 4：舞段清单（dance.json） ----------
+    // ---------- 1.6 歌 → 舞段：清单（dance.json）+ 指纹匹配 + 兜底轮换 ----------
     function loadDances() {
-      let manifest = { dances: [] };
+      let manifest = { dances: [], songs: [] };
       try { manifest = JSON.parse(fs.readFileSync(path.join(DANCE_DIR, "dance.json"), "utf8")); } catch {}
       const list = [];
       for (const c of manifest.dances || manifest.clips || []) {
         try {
           const file = c.file ? path.resolve(DANCE_DIR, c.file) : "";
-          const bpm = Number(c.bpm);
-          if (!file || !(bpm > 30) || !fs.existsSync(file)) continue;
+          if (!file || !fs.existsSync(file)) continue;
           const id = String(c.id || path.basename(file));
           let v = 0; try { v = Math.floor(fs.statSync(file).mtimeMs); } catch {}
           list.push({
             id,
             title: c.title || id,
-            bpm,
             opacity: Number(c.opacity) > 0 ? Number(c.opacity) : 0.32,
             file,
             url: "http://127.0.0.1:" + state.port + "/dance/" + encodeURIComponent(id) + "?v=" + v,
@@ -348,8 +369,135 @@ export function apply(ctx) {
         } catch (e) { log("dance 加载失败", c && c.id, e && e.message); }
       }
       dances = list;
-      state.dances = dances.map((d) => ({ id: d.id, title: d.title, bpm: d.bpm, opacity: d.opacity, url: d.url }));
-      log("dances loaded:", dances.map((d) => d.id + "@" + d.bpm + "bpm").join(", ") || "(none)", "from", DANCE_DIR);
+      const songsList = [];
+      for (const s of manifest.songs || []) {
+        try {
+          const dance = String(s.dance || "");
+          if (!dances.find((d) => d.id === dance)) { log("dance song 跳过（舞段 id 不存在）", s.id, "->", dance); continue; }
+          const fpPath = path.join(DANCE_DIR, s.fp || path.join("songs", String(s.id) + ".fp.json"));
+          const fp = JSON.parse(fs.readFileSync(fpPath, "utf8"));
+          if (!fp || !fp.feat) continue;
+          const ref = decodeFingerprint(fp);
+          const refFrames = Math.floor(ref.length / DIMS);
+          if (refFrames < CUE_MIN_FRAMES) continue;
+          songsList.push({
+            id: String(s.id),
+            title: s.title || fp.title || String(s.id),
+            dance,
+            threshold: Number(s.threshold) > 0 ? Number(s.threshold) : 0.72,
+            ref, refFrames,
+          });
+        } catch (e) { log("dance song 加载失败", s && s.id, e && e.message); }
+      }
+      danceSongs = songsList;
+      danceDefault = typeof manifest.default === "string" && manifest.default ? manifest.default : "rotate";
+      state.dances = dances.map((d) => ({ id: d.id, title: d.title, opacity: d.opacity, url: d.url }));
+      state.danceSongs = danceSongs.map((s) => ({ id: s.id, title: s.title, dance: s.dance, threshold: s.threshold }));
+      danceSongRuntime.clear();
+      activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false;
+      if (danceActive && !dances.find((d) => d.id === danceActive.dance)) clearDance("reload");
+      log("dances loaded:", dances.map((d) => d.id).join(", ") || "(none)",
+        "| songs:", danceSongs.map((s) => s.id + "->" + s.dance).join(", ") || "(none)", "from", DANCE_DIR);
+    }
+    function pickFallbackDance(prevId) {
+      if (!dances.length) return null;
+      if (danceDefault && danceDefault !== "rotate") {
+        const d = dances.find((x) => x.id === danceDefault);
+        if (d) return d;
+      }
+      for (let i = 0; i < dances.length; i++) {
+        const d = dances[(rotateIdx + i) % dances.length];
+        if (d.id !== prevId) { rotateIdx = (rotateIdx + i + 1) % dances.length; return d; }
+      }
+      return dances[0];
+    }
+    function dancePlayPayload(d) {
+      return {
+        type: "play", id: d.dance, title: d.title, url: d.url, opacity: d.opacity,
+        songId: d.songId, songTitle: d.songTitle, fallback: !!d.fallback, since: d.since,
+      };
+    }
+    function showDanceClip(danceId, meta) {
+      const clip = dances.find((d) => d.id === danceId) || pickFallbackDance(null);
+      if (!clip) { clearDance("no-clip"); return; }
+      if (danceActive && danceActive.dance === clip.id && danceActive.songId === (meta.songId || null)) return;
+      danceActive = {
+        dance: clip.id, title: clip.title, url: clip.url, opacity: clip.opacity,
+        songId: meta.songId || null, songTitle: meta.title || "", fallback: !!meta.fallback, since: Date.now(),
+      };
+      state.danceActive = danceActive;
+      lastDanceId = clip.id;
+      broadcastEvent("dance", dancePlayPayload(danceActive));
+      log("dance PLAY:", clip.id, meta.songId ? "song=" + meta.songId : (meta.fallback ? "fallback" : "manual"));
+    }
+    function clearDance(reason) {
+      if (!danceActive) return;
+      log("dance STOP:", danceActive.dance, "(" + reason + ")");
+      danceActive = null; state.danceActive = null;
+      broadcastEvent("dance", { type: "stop", reason: reason || "" });
+    }
+    /** 每 ~1s 跑一次：先看有没有命中「绑定了舞段的歌」，没有就用兜底舞段（未知歌轮换/指定 default），停歌就停。 */
+    function runDanceMatch() {
+      const now = Date.now();
+      let win = null;
+      const scores = {};
+      if (danceSongs.length) {
+        win = liveWindow();
+        if (win && !win.silent) {
+          for (const s of danceSongs) {
+            let sc = 0;
+            try { sc = bestMatch(win.flat, win.w, s.ref, s.refFrames).score; } catch { sc = 0; }
+            scores[s.id] = Math.round(sc * 1000) / 1000;
+          }
+        }
+      }
+      state.danceSongScores = scores;
+      // 采集停摆（静默时系统 tap 可能不再送帧）也算“没声音”，不然会卡在上一次的状态里
+      const stalled = now - state.lastFrameAt > 1500;
+      const silent = stalled || !win || win.silent;
+
+      if (activeDanceSong) {
+        const sc = scores[activeDanceSong.id] || 0;
+        if (silent || sc < activeDanceSong.threshold - CUE_STOP_DELTA) danceSongMisses++; else danceSongMisses = 0;
+        if (danceSongMisses >= CUE_STOP_MISS) {
+          const rt = danceSongRuntime.get(activeDanceSong.id) || { hit: 0, cooldownUntil: 0 };
+          rt.cooldownUntil = now + CUE_COOLDOWN_MS; rt.hit = 0; danceSongRuntime.set(activeDanceSong.id, rt);
+          log("dance song lost:", activeDanceSong.id);
+          activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false;
+        }
+      } else if (!silent) {
+        for (const s of danceSongs) {
+          const sc = scores[s.id] || 0;
+          let rt = danceSongRuntime.get(s.id);
+          if (!rt) { rt = { hit: 0, cooldownUntil: 0 }; danceSongRuntime.set(s.id, rt); }
+          if (sc >= s.threshold && now >= rt.cooldownUntil) {
+            rt.hit += 1;
+            if (rt.hit >= CUE_HIT_NEEDED) {
+              rt.hit = 0;
+              activeDanceSong = s; danceSongMisses = 0; fallbackArmed = false;
+              log("dance song hit:", s.id, "score=" + sc.toFixed(3));
+              break;
+            }
+          } else rt.hit = 0;
+        }
+      }
+
+      const musicOn = !stalled && now - lastLoudAt < 4500;
+      if (activeDanceSong) {
+        fallbackArmed = false;
+        showDanceClip(activeDanceSong.dance, { songId: activeDanceSong.id, title: activeDanceSong.title, fallback: false });
+      } else if (danceActive && danceActive.songId === "manual") {
+        if (!musicOn) { fallbackArmed = false; clearDance("silence"); }
+      } else if (musicOn && dances.length) {
+        if (!fallbackArmed) {
+          fallbackArmed = true;
+          const clip = pickFallbackDance(lastDanceId);
+          if (clip) showDanceClip(clip.id, { songId: null, title: "", fallback: true });
+        }
+      } else {
+        fallbackArmed = false;
+        clearDance("silence");
+      }
     }
     /** 按 Range 流式返回一个本地视频文件（/video/<id> 和 /dance/<id> 共用）。 */
     function serveFileRange(req, res, filePath, notFound) {
@@ -407,6 +555,9 @@ export function apply(ctx) {
         cueScores: state.cueScores,
         tempo: state.tempo,
         dances: state.dances,
+        danceSongs: state.danceSongs,
+        dance: state.danceActive,
+        danceSongScores: state.danceSongScores || {},
       });
     }
 
@@ -448,8 +599,14 @@ export function apply(ctx) {
         const cueArg = url.searchParams.get("cue");
         if (cueArg === "stop") stopCue("manual");
         else if (cueArg) { const c = cues.find((x) => x.id === cueArg); if (c) startCue(c, 1); }
+        const danceArg = url.searchParams.get("dance");
+        if (danceArg === "stop") { fallbackArmed = false; clearDance("manual"); }
+        else if (danceArg && dances.find((x) => x.id === danceArg)) {
+          activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false;
+          showDanceClip(danceArg, { songId: "manual", title: "手动", fallback: false });
+        }
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-        res.end(JSON.stringify({ ok: true, desiredSource: state.desiredSource, cueActive: state.cueActive ? state.cueActive.id : null }));
+        res.end(JSON.stringify({ ok: true, desiredSource: state.desiredSource, cueActive: state.cueActive ? state.cueActive.id : null, dance: state.danceActive ? state.danceActive.dance : null }));
         return;
       }
       if (url.pathname.startsWith("/video/")) {
@@ -483,6 +640,9 @@ export function apply(ctx) {
         if (activeCue) {
           try { res.write("event: cue\ndata: " + JSON.stringify(cueStartPayload(activeCue, state.cueScores[activeCue.id] || 0)) + "\n\n"); } catch {}
         }
+        if (danceActive) {
+          try { res.write("event: dance\ndata: " + JSON.stringify(dancePlayPayload(danceActive)) + "\n\n"); } catch {}
+        }
         const ping = setInterval(() => { try { res.write(": ping\n\n"); } catch {} }, 15000);
         req.on("close", () => { clearInterval(ping); clients.delete(res); });
         return;
@@ -515,9 +675,20 @@ export function apply(ctx) {
 
     listenOn(DEFAULT_PORT, 0);
 
+    // 看门狗（不依赖音频帧到达）：帧流停了 > 1.5s 就当作“没声音”，把 cue / 跳舞层收掉
+    const watchdog = setInterval(() => {
+      const now = Date.now();
+      if (!state.lastFrameAt || now - state.lastFrameAt <= 1500) return;
+      if (activeDanceSong) { activeDanceSong = null; danceSongMisses = 0; }
+      fallbackArmed = false;
+      if (danceActive) clearDance("stalled");
+      if (activeCue) stopCue("stalled");
+    }, 1000);
+
     // ---------- 4. 清理 ----------
     return () => {
       state.disposed = true;
+      clearInterval(watchdog);
       if (state.restartTimer) { clearTimeout(state.restartTimer); state.restartTimer = null; }
       killHelper();
       for (const res of clients) { try { res.end(); } catch {} }
