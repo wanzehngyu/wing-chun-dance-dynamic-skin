@@ -23,7 +23,9 @@
     "cordis.patch.yml",
     "README.md",
     "native/macos/wcds-audio.swift",
-    "native/macos/README.md"
+    "native/macos/README.md",
+    "lib/fp.js",
+    "tools/wcds-cue.mjs"
   ],
   "dsh": {
     "bundle": {

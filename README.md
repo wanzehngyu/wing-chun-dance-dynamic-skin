@@ -17,8 +17,11 @@ wing-chun-dance-dynamic-skin/
 │  ├─ cordis.patch.yml    bundle patch：insert 一行插件树条目
 │  ├─ README.md           安装、结构、已知限制
 │  ├─ lib/
-│  │  ├─ index.js          宿主（Node）：编译/拉起原生 helper + 127.0.0.1:7891 音频桥（SSE）
-│  │  └─ client.js         浏览器半边：canvas 频谱层 + shell.overlay 控件（原生优先，getDisplayMedia 回退）
+│  │  ├─ index.js          宿主（Node）：编译/拉起原生 helper + 127.0.0.1:7891 音频桥（SSE）+ cue 匹配
+│  │  ├─ fp.js             音频指纹的共享算法（64 段对数频段 → 15fps×32 维单位向量 → 滑动余弦匹配）
+│  │  └─ client.js         浏览器半边：canvas 频谱层 + shell.overlay 控件 + cue 视频淡入层
+│  ├─ tools/
+│  │  └─ wcds-cue.mjs      命令行：给一首歌建指纹 + 登记「歌 → 视频」cue（依赖 ffmpeg 解码）
 │  └─ native/macos/
 │     ├─ wcds-audio.swift   原生采集 helper：Core Audio process tap（系统输出）+ AVAudioEngine（麦克风）
 │     ├─ README.md          helper 协议 / 权限 / 手动测试
@@ -34,8 +37,8 @@ wing-chun-dance-dynamic-skin/
 - [x] 2026-12-27：装进 dsh web profile，`dsh web` 启动后在无头 Chrome 里确认 canvas / 按钮已挂载（见 `docs/stage1-screenshot.png`）
 - [x] 2026-12-27：Stage 2 原生版（macOS）—— `plugin/native/macos/wcds-audio.swift`（Core Audio process tap 抓系统输出 + AVAudioEngine 抓麦克风）→ 宿主 SSE 桥 `127.0.0.1:7891` → 客户端 canvas；免 Chrome 共享弹窗，网页端/桌面端通用（见 `docs/stage2-screenshot.png`）
 - [x] 2026-12-27：桌面端（Electron，DeepSeek Harness 0.4.0-rc.1）实测通过：装进 `~/.dsh/profiles/desktop`、免共享弹窗、系统输出与麦克风两路都能驱动频谱；修了一个跨源白名单问题（桌面端页面 scheme 是 `dsh-app://app`，之前被 403 挡掉）。见 `docs/stage2-desktop-screenshot.png`
-- [ ] Stage 2 原生版（Windows）—— WASAPI loopback helper
-- [ ] Stage 3 —— 本地音频指纹 + cue 规则（《咏春 DJ 版》→ 本地跳舞视频）
+- [x] 2026-12-27：Stage 3 cue —— 本地音频指纹（`lib/fp.js`）+ 滑动余弦匹配（宿主每 1s 匹配一次，连续 2 次 ≥ 阈值命中）+ SSE `event: cue` → 客户端淡入全屏 `<video>`（在 UI 之下、频谱之上）；`plugin/tools/wcds-cue.mjs` 建指纹/登记 cue；`/video/<id>` 支持 Range 流式播放。用合成测试歌 + ffmpeg 测试视频在桌面端端到端验证通过（见 `docs/stage3-screenshot.png`）
+- [ ] Stage 2 原生版（Windows）—— WASAPI loopback helper（本机是 Apple Silicon Mac mini，没法本地测；等有 Windows 机器再写/验）
 
 ![Stage 1 截图](docs/stage1-screenshot.png)
 
@@ -48,6 +51,32 @@ wing-chun-dance-dynamic-skin/
 ![Stage 2 桌面端截图](docs/stage2-desktop-screenshot.png)
 
 > 截图 3（桌面端 Electron）：同一个插件装进 `~/.dsh/profiles/desktop`，同样不需要屏幕共享弹窗，右下角按钮也是 `🎚 音源：自动 · 🔊`。
+
+![Stage 3 cue 截图](docs/stage3-screenshot.png)
+
+> 截图 4（Stage 3 cue，桌面端）：播放测试歌命中指纹后，全屏测试视频（testsrc2 彩条）作为壁纸层淡入，UI 面板变透明透出视频；歌停后 4s 内自动淡出并暂停（实测 opacity 1→0、paused=true）。
+
+## Stage 3：歌 → 跳舞视频 cue
+
+把「放某首歌 → 淡入一段视频」做成了本地指纹匹配，不依赖联网/听歌识曲服务。
+
+```bash
+# 给一首歌建指纹 + 登记 cue（需要 ffmpeg 解码；ffmpeg 也可以 brew install ffmpeg）
+node plugin/tools/wcds-cue.mjs build \
+  --audio "/path/咏春DJ版.mp3" \
+  --video "/path/跳舞视频.mp4" \
+  --id yongchun-dj --title "咏春 DJ 版"
+
+node plugin/tools/wcds-cue.mjs list        # 看已登记的 cue
+node plugin/tools/wcds-cue.mjs remove --id yongchun-dj
+```
+
+- cue 数据默认放在 `~/.dsh/wcds-cues/`（`cues.json` 清单 + `<id>.fp.json` 指纹）；可用 `--dir` 或环境变量 `WCDS_CUES_DIR` 覆盖。
+- 宿主启动时读清单；改完清单可以 `curl "http://127.0.0.1:7891/ctl?reload=1"` 热重载，不用重启 App。
+- 匹配参数（`lib/index.js` 顶部）：live 特征 15fps（30fps 帧每 2 帧取 1），窗口 3s（45 帧），每 1s 匹配一次，连续 2 次 `score ≥ threshold`（默认 0.72）算命中；命中后播放视频（muted + loop，`object-fit: cover`，z-index 0 在 UI 之下），连续 4 次掉到 `threshold-0.12` 以下或静音 ≥4s 就淡出暂停。离屏后 12s 冷却防抖。
+- 调试：`curl "http://127.0.0.1:7891/ctl?cue=<id>"` 手动触发、`?cue=stop` 停止；`/status` 里能看到 `cues / cueActive / cueScores`。
+- 本仓库不附带真实歌曲/视频；本机 `~/.dsh/wcds-cues/` 里放了一套**合成测试用**的 `test-song.wav`（24s 合成旋律）+ `test-dance.mp4`（ffmpeg testsrc2 彩条）+ `test-dance.fp.json`，用 `afplay ~/.dsh/wcds-cues/test-song.wav` 就能复现截图 4。
+- 校准数据（合成测试）：同一首歌任意 2–3s 窗口 score=1.000；另一首结构相似的合成歌最高 0.60–0.64，默认阈值 0.72 留了余量。真实歌曲经扬声器/麦克风拾音会掉一些分，需要按需调 `threshold`。
 
 ## 安装（本地）
 

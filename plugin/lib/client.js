@@ -37,6 +37,8 @@ window.__ModuleLoader__.load({
       /* #root 抬到 canvas 之上 */
       "#root { position: relative; z-index: 1; }",
       "#" + CANVAS_ID + " { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; pointer-events: none; display: block; }",
+      /* Stage 3 cue：命中歌曲时淡入的全屏视频（在 canvas 之上、#root 之下） */
+      "#wcds-video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; transition: opacity .6s ease; background: transparent; display: block; }",
       ".wcds-controls { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: flex; gap: 8px; align-items: center; pointer-events: auto; font: 500 12px/1.2 var(--dsw-font-family, system-ui, sans-serif); }",
       ".wcds-btn { padding: 6px 10px; border-radius: 999px; border: 1px solid rgba(127,127,127,.35); background: rgba(127,127,127,.14); color: inherit; cursor: pointer; }",
       ".wcds-btn:hover { background: rgba(127,127,127,.26); }",
@@ -52,6 +54,9 @@ window.__ModuleLoader__.load({
       nativeBands: null,
       nativeSrc: "system",
       desiredSource: "auto", // 'auto' | 'system' | 'mic'
+      video: null,         // cue 视频元素（懒创建）
+      cueId: null,
+      cue: null,
       status: "",
       statusTimer: 0,
       audioCtx: null,
@@ -197,6 +202,13 @@ window.__ModuleLoader__.load({
           S.nativeReady = false;
           if (S.mode === "native") S.mode = "fake";
         };
+        es.addEventListener("cue", function (ev) {
+          var d;
+          try { d = JSON.parse(ev.data); } catch (e) { return; }
+          if (!d) return;
+          if (d.type === "start") showCue(d);
+          else if (d.type === "stop") hideCue();
+        });
       } catch (e) {}
     }
 
@@ -205,6 +217,48 @@ window.__ModuleLoader__.load({
       S.nativeReady = false;
       S.nativeBands = null;
       if (S.mode === "native") S.mode = "fake";
+      if (S.video) { try { S.video.pause(); } catch (e) {} S.video.style.opacity = "0"; }
+      S.cue = null; S.cueId = null;
+    }
+
+    // ---------------- Stage 3：cue（歌 → 跳舞视频） ----------------
+    function ensureCueVideo() {
+      if (S.video) return S.video;
+      var v = document.createElement("video");
+      v.id = "wcds-video";
+      v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true;
+      v.setAttribute("muted", "");
+      v.setAttribute("aria-hidden", "true");
+      document.body.insertBefore(v, S.canvas ? S.canvas.nextSibling : document.body.firstChild);
+      S.video = v;
+      return v;
+    }
+
+    function showCue(d) {
+      if (!d.video) { setStatus("识别到《" + (d.title || d.id) + "》，但这条 cue 没有配视频"); return; }
+      var v = ensureCueVideo();
+      if (S.cueId !== d.id || v.src !== d.video) {
+        v.src = d.video;
+        S.cueId = d.id;
+      }
+      try { v.currentTime = 0; } catch (e) {}
+      v.style.opacity = "1";
+      try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+      S.cue = d;
+      setStatus("🎬 识别到《" + (d.title || d.id) + "》→ 播放跳舞视频");
+      bump();
+    }
+
+    function hideCue() {
+      S.cue = null;
+      S.cueId = null;
+      var v = S.video;
+      if (!v) return;
+      v.style.opacity = "0";
+      setTimeout(function () {
+        if (S.video === v && v.style.opacity === "0") { try { v.pause(); } catch (e) {} }
+      }, 700);
+      bump();
     }
 
     function sourceLabel(v) {
@@ -299,6 +353,8 @@ window.__ModuleLoader__.load({
       stopNative();
       stopLive();
       if (S.statusTimer) { clearTimeout(S.statusTimer); S.statusTimer = 0; }
+      if (S.video && S.video.parentNode) S.video.parentNode.removeChild(S.video);
+      S.video = null; S.cue = null; S.cueId = null;
       if (S.canvas && S.canvas.parentNode) S.canvas.parentNode.removeChild(S.canvas);
       S.canvas = null;
       S.ctx2d = null;

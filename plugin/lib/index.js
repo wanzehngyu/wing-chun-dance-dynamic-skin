@@ -8,18 +8,25 @@
  *        - mic   ：AVAudioEngine 抓默认输入设备（手机外放这种环境音）
  *      helper 约 30Hz 往 stdout 写一行 JSON：{"t":..,"src":"system|mic","rms":..,"bands":[64 个 0..1]}
  *   2. 起一个本机 HTTP 服务（默认 127.0.0.1:7891）：
- *        GET /stream            → SSE，每来一帧推一条 data: <json>
- *        GET /status            → 当前状态 JSON（helper 是否在跑、采样源、rms、错误信息）
+ *        GET /stream            → SSE，每来一帧推一条 data: <json>；cue 事件是 event: cue
+ *        GET /status            → 当前状态 JSON（helper 是否在跑、采样源、rms、cue 命中情况）
  *        GET /ctl?source=auto|system|mic → 切换音源（转成 helper stdin 的 "source xxx"）
- *   3. 插件卸载时（ctx.effect 的 disposer）关服务、杀 helper。
+ *        GET /ctl?reload=1      → 重新读 cues 清单（~/.dsh/wcds-cues/cues.json）
+ *        GET /ctl?cue=<id>|stop → 手动触发/停止某条 cue（调试用）
+ *        GET /video/<id>        → 按 Range 流式返回 cue 配的本地视频
+ *   3. Stage 3 cue：把实时频谱帧降采样成 15fps × 32 维特征，和 ~/.dsh/wcds-cues 里每条指纹
+ *      做滑动余弦匹配；连续命中 → SSE 通知客户端播视频；分数掉下去/静音持续几秒 → 发 stop。
+ *   4. 插件卸载时（ctx.effect 的 disposer）关服务、杀 helper。
  *
- * 目前只在 macOS 上启用（Windows 需要另写 WASAPI loopback helper）。
+ * 目前原生采集只在 macOS 上启用（Windows 需要另写 WASAPI loopback helper）。
  */
 import { spawn, execFile } from "node:child_process";
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { bestMatch, decodeFingerprint, featureFromBands, DIMS } from "./fp.js";
 
 const PLUGIN_ID = "wing-chun-dance-dynamic-skin";
 const DEFAULT_PORT = 7891;
@@ -30,6 +37,15 @@ const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const HELPER_DIR = path.join(PLUGIN_ROOT, "native", "macos");
 const HELPER_SRC = path.join(HELPER_DIR, "wcds-audio.swift");
 const HELPER_BIN = path.join(HELPER_DIR, "bin", "wcds-audio");
+const CUES_DIR = process.env.WCDS_CUES_DIR || path.join(os.homedir(), ".dsh", "wcds-cues");
+// cue 匹配参数：live 特征 15fps（每 2 帧取 1），窗口 3s，至少 2s 数据才开始匹配，每 1s 匹配一次
+const CUE_WINDOW_FRAMES = 45;
+const CUE_MIN_FRAMES = 30;
+const CUE_CHECK_EVERY = 15;
+const CUE_HIT_NEEDED = 2;     // 连续 2 次命中才算
+const CUE_STOP_MISS = 4;      // 连续 4 次掉分/静音（约 4s）才算停
+const CUE_STOP_DELTA = 0.12;  // 分数比阈值低这么多才记 miss
+const CUE_COOLDOWN_MS = 12000;
 
 function log(...args) {
   console.log("[wcds]", ...args);
@@ -89,9 +105,20 @@ export function apply(ctx) {
       restartCount: 0,
       server: null,
       port: DEFAULT_PORT,
+      cueActive: null, // { id, title, since }
+      cueScores: {},
     };
     /** SSE 客户端集合 */
     const clients = new Set();
+
+    // ---------- cue（歌 → 视频）运行时 ----------
+    let cues = [];
+    let liveFeats = [];      // 环形缓冲：每 2 帧一个 Float32Array(32) 或 null（静音）
+    let liveSkip = false;
+    let framesSinceCheck = 0;
+    let activeCue = null;
+    let activeMisses = 0;
+    const cueRuntime = new Map(); // id -> { hit, cooldownUntil }
 
     // ---------- 1. 原生 helper 管理 ----------
     function killHelper() {
@@ -130,6 +157,7 @@ export function apply(ctx) {
           state.lastFrameAt = Date.now();
           state.restartCount = 0;
           broadcast(line);
+          cueOnFrame(frame);
         }
       });
       let errBuf = "";
@@ -176,12 +204,116 @@ export function apply(ctx) {
         });
     }
 
+    // ---------- 1.5 cue：歌 → 视频 ----------
+    function cueVideoUrl(cue) {
+      let v = 0;
+      try { v = Math.floor(fs.statSync(cue.videoPath).mtimeMs); } catch {}
+      return "http://127.0.0.1:" + state.port + "/video/" + encodeURIComponent(cue.id) + "?v=" + v;
+    }
+    function videoMime(p) {
+      const ext = path.extname(p).toLowerCase();
+      if (ext === ".webm") return "video/webm";
+      if (ext === ".mov") return "video/quicktime";
+      if (ext === ".ogv") return "video/ogg";
+      return "video/mp4";
+    }
+    function loadCues() {
+      let manifest = { cues: [] };
+      try { manifest = JSON.parse(fs.readFileSync(path.join(CUES_DIR, "cues.json"), "utf8")); } catch {}
+      const list = [];
+      for (const c of manifest.cues || []) {
+        try {
+          const fp = JSON.parse(fs.readFileSync(path.join(CUES_DIR, c.fp), "utf8"));
+          if (!fp || !fp.feat) continue;
+          const ref = decodeFingerprint(fp);
+          const refFrames = Math.floor(ref.length / DIMS);
+          if (refFrames < CUE_MIN_FRAMES) continue;
+          list.push({
+            id: String(c.id),
+            title: c.title || fp.title || String(c.id),
+            videoPath: c.video ? path.resolve(CUES_DIR, c.video) : "",
+            threshold: Number(c.threshold) > 0 ? Number(c.threshold) : 0.72,
+            ref, refFrames,
+          });
+        } catch (e) { log("cue 加载失败", c && c.id, e && e.message); }
+      }
+      cues = list;
+      state.cueScores = {};
+      liveFeats = []; framesSinceCheck = 0;
+      state.cues = cues.map((c) => ({ id: c.id, title: c.title, video: c.videoPath, threshold: c.threshold, frames: c.refFrames }));
+      log("cues loaded:", cues.map((c) => c.id).join(", ") || "(none)", "from", CUES_DIR);
+    }
+    function cueStartPayload(cue, score) {
+      return { type: "start", id: cue.id, title: cue.title, video: cue.videoPath ? cueVideoUrl(cue) : "", score: Math.round(score * 1000) / 1000 };
+    }
+    function startCue(cue, score) {
+      activeCue = cue; activeMisses = 0;
+      state.cueActive = { id: cue.id, title: cue.title, since: Date.now() };
+      broadcastEvent("cue", cueStartPayload(cue, score));
+      log("cue START:", cue.id, "score=" + score.toFixed(3));
+    }
+    function stopCue(reason) {
+      if (!activeCue) return;
+      const rt = cueRuntime.get(activeCue.id) || { hit: 0, cooldownUntil: 0 };
+      rt.cooldownUntil = Date.now() + CUE_COOLDOWN_MS; rt.hit = 0; cueRuntime.set(activeCue.id, rt);
+      log("cue STOP:", activeCue.id, "(" + reason + ")");
+      activeCue = null; state.cueActive = null;
+      broadcastEvent("cue", { type: "stop" });
+    }
+    function runCueMatch() {
+      if (!cues.length) return;
+      const w = Math.min(liveFeats.length, CUE_WINDOW_FRAMES);
+      if (w < CUE_MIN_FRAMES) return;
+      const start = liveFeats.length - w;
+      let valid = 0;
+      for (let i = start; i < liveFeats.length; i++) if (liveFeats[i]) valid++;
+      const silent = valid < w * 0.6;
+      const flat = new Float32Array(w * DIMS);
+      if (!silent) {
+        for (let t = 0; t < w; t++) { const f = liveFeats[start + t]; if (f) flat.set(f, t * DIMS); }
+      }
+      const now = Date.now();
+      for (const cue of cues) {
+        let score = 0;
+        if (!silent) {
+          try { score = bestMatch(flat, w, cue.ref, cue.refFrames).score; } catch { score = 0; }
+        }
+        state.cueScores[cue.id] = Math.round(score * 1000) / 1000;
+        let rt = cueRuntime.get(cue.id);
+        if (!rt) { rt = { hit: 0, cooldownUntil: 0 }; cueRuntime.set(cue.id, rt); }
+        if (activeCue === cue) {
+          if (silent || score < cue.threshold - CUE_STOP_DELTA) activeMisses++; else activeMisses = 0;
+          if (activeMisses >= CUE_STOP_MISS) stopCue(silent ? "silence" : "score_drop");
+        } else if (!activeCue) {
+          if (!silent && score >= cue.threshold && now >= rt.cooldownUntil) {
+            rt.hit += 1;
+            if (rt.hit >= CUE_HIT_NEEDED) { rt.hit = 0; startCue(cue, score); }
+          } else rt.hit = 0;
+        }
+      }
+    }
+    function cueOnFrame(frame) {
+      if (!cues.length) return;
+      liveSkip = !liveSkip;
+      if (liveSkip) return; // 30fps → 15fps
+      let feat = null;
+      if (state.rms >= 0.008) feat = featureFromBands(frame.bands);
+      liveFeats.push(feat);
+      if (liveFeats.length > 600) liveFeats.shift();
+      framesSinceCheck += 1;
+      if (framesSinceCheck >= CUE_CHECK_EVERY) { framesSinceCheck = 0; runCueMatch(); }
+    }
+
     // ---------- 2. SSE 广播 ----------
     function sseWrite(res, line) {
       try { res.write("data: " + line + "\n\n"); } catch {}
     }
     function broadcast(line) {
       for (const res of clients) sseWrite(res, line);
+    }
+    function broadcastEvent(event, obj) {
+      const payload = "event: " + event + "\ndata: " + JSON.stringify(obj) + "\n\n";
+      for (const res of clients) { try { res.write(payload); } catch {} }
     }
     function statusJson() {
       return JSON.stringify({
@@ -194,6 +326,9 @@ export function apply(ctx) {
         rms: state.rms,
         lastFrameAt: state.lastFrameAt,
         port: state.port,
+        cues: cues.length,
+        cueActive: state.cueActive ? state.cueActive.id : null,
+        cueScores: state.cueScores,
       });
     }
 
@@ -231,8 +366,44 @@ export function apply(ctx) {
           state.desiredSource = src;
           try { if (state.child && state.child.stdin.writable) state.child.stdin.write("source " + src + "\n"); } catch {}
         }
+        if (url.searchParams.get("reload") === "1") loadCues();
+        const cueArg = url.searchParams.get("cue");
+        if (cueArg === "stop") stopCue("manual");
+        else if (cueArg) { const c = cues.find((x) => x.id === cueArg); if (c) startCue(c, 1); }
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-        res.end(JSON.stringify({ ok: true, desiredSource: state.desiredSource }));
+        res.end(JSON.stringify({ ok: true, desiredSource: state.desiredSource, cueActive: state.cueActive ? state.cueActive.id : null }));
+        return;
+      }
+      if (url.pathname.startsWith("/video/")) {
+        let id = "";
+        try { id = decodeURIComponent(url.pathname.slice("/video/".length)); } catch {}
+        const cue = cues.find((c) => c.id === id);
+        if (!cue || !cue.videoPath) { res.writeHead(404, { "Content-Type": "text/plain" }); res.end("no video for this cue"); return; }
+        let st;
+        try { st = fs.statSync(cue.videoPath); } catch { res.writeHead(404, { "Content-Type": "text/plain" }); res.end("video file not found"); return; }
+        const type = videoMime(cue.videoPath);
+        const range = req.headers.range;
+        if (range) {
+          const m = /^bytes=(\d*)-(\d*)$/.exec(String(range));
+          let start = m && m[1] ? parseInt(m[1], 10) : 0;
+          let end = m && m[2] ? Math.min(parseInt(m[2], 10), st.size - 1) : st.size - 1;
+          if (!isFinite(start) || !isFinite(end) || start > end || start >= st.size) {
+            res.writeHead(416, { "Content-Range": "bytes */" + st.size });
+            res.end();
+            return;
+          }
+          res.writeHead(206, {
+            "Content-Type": type,
+            "Content-Length": end - start + 1,
+            "Content-Range": "bytes " + start + "-" + end + "/" + st.size,
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store",
+          });
+          fs.createReadStream(cue.videoPath, { start, end }).pipe(res);
+        } else {
+          res.writeHead(200, { "Content-Type": type, "Content-Length": st.size, "Accept-Ranges": "bytes", "Cache-Control": "no-store" });
+          fs.createReadStream(cue.videoPath).pipe(res);
+        }
         return;
       }
       if (url.pathname === "/stream") {
@@ -246,6 +417,10 @@ export function apply(ctx) {
         clients.add(res);
         // 连上先给一个心跳注释，浏览器 EventSource 立即 onopen
         try { res.write(": connected\n\n"); } catch {}
+        // 如果此刻正有 cue 在播（比如页面刚刷新），补发一次 start
+        if (activeCue) {
+          try { res.write("event: cue\ndata: " + JSON.stringify(cueStartPayload(activeCue, state.cueScores[activeCue.id] || 0)) + "\n\n"); } catch {}
+        }
         const ping = setInterval(() => { try { res.write(": ping\n\n"); } catch {} }, 15000);
         req.on("close", () => { clearInterval(ping); clients.delete(res); });
         return;
@@ -270,6 +445,7 @@ export function apply(ctx) {
         state.port = port;
         state.server = server;
         log("native audio bridge listening on http://127.0.0.1:" + port);
+        loadCues();
         bootNative();
       });
     }
