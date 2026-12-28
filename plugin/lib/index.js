@@ -143,6 +143,11 @@ export function apply(ctx) {
     let styleRotateIdx = 0; // Stage 9：同舞种多段素材时的轮换指针
     let lastDanceId = null; // 上一段放过的舞（兜底轮换时避开它，保证换歌换舞步）
     let lastLoudAt = 0;
+    // Stage 14：舞种换档的滞回（别被 BPM 抖动带着来回切）：新舞种要持续稳定一段时间才切，两次切换之间也有冷却
+    let pendingStyle = null; // { style, since }
+    let lastStyleSwitchAt = 0;
+    const STYLE_SWITCH_STABLE_MS = 2500;
+    const STYLE_SWITCH_COOLDOWN_MS = 6000;
     const danceSongRuntime = new Map(); // songId -> { hit, cooldownUntil }
     const tempoTracker = createTempoTracker({
       every: 15, // 30Hz 帧 → 每 0.5s 出一次节拍快照
@@ -405,7 +410,7 @@ export function apply(ctx) {
       state.dances = dances.map((d) => ({ id: d.id, title: d.title, opacity: d.opacity, style: d.style, url: d.url, units: d.units }));
       state.danceSongs = danceSongs.map((s) => ({ id: s.id, title: s.title, dance: s.dance, threshold: s.threshold }));
       danceSongRuntime.clear();
-      activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false;
+      activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false; pendingStyle = null; lastStyleSwitchAt = 0;
       if (danceActive && !dances.find((d) => d.id === danceActive.dance)) clearDance("reload");
       log("dances loaded:", dances.map((d) => d.id).join(", ") || "(none)",
         "| songs:", danceSongs.map((s) => s.id + "->" + s.dance).join(", ") || "(none)", "from", DANCE_DIR);
@@ -545,17 +550,31 @@ export function apply(ctx) {
           fallbackArmed = true;
           const clip = pickFallbackDance(lastDanceId);
           if (clip) showDanceClip(clip.id, { songId: null, title: "", fallback: true });
+          pendingStyle = null; lastStyleSwitchAt = now;
         } else if (danceDefault === "auto") {
           // Stage 9：播放途中歌曲节拍换档（慢歌 → 快歌，或测准了 BPM）→ 换成对应舞种的舞段
+          // Stage 14：新舞种要持续稳定 STYLE_SWITCH_STABLE_MS 且过了冷却才切（避免 BPM 抖动时来回换）；
+          //           客户端收到新舞段后也会等当前动作单元跳完再在边界上换（不腰斩）
           const cur = danceActive ? dances.find((d) => d.id === danceActive.dance) : null;
           const want = tempoStyle(cur && cur.style);
           if (want && (!cur || cur.style !== want)) {
-            const clip = pickStyleDance(want, cur && cur.id);
-            if (clip) showDanceClip(clip.id, { songId: null, title: "", fallback: true });
-          }
+            if (!pendingStyle || pendingStyle.style !== want) pendingStyle = { style: want, since: now };
+            const stable = now - pendingStyle.since >= STYLE_SWITCH_STABLE_MS;
+            const cool = now - lastStyleSwitchAt >= STYLE_SWITCH_COOLDOWN_MS;
+            if (stable && cool) {
+              const clip = pickStyleDance(want, cur && cur.id);
+              if (clip) {
+                const stableMs = now - pendingStyle.since;
+                showDanceClip(clip.id, { songId: null, title: "", fallback: true });
+                lastStyleSwitchAt = now; pendingStyle = null;
+                log("dance style switch ->", want, "(stable " + stableMs + "ms)");
+              }
+            }
+          } else pendingStyle = null;
         }
       } else {
         fallbackArmed = false;
+        pendingStyle = null;
         clearDance("silence");
       }
     }

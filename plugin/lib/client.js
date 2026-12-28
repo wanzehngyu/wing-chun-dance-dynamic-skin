@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
       /* Stage 3 cue：命中歌曲时淡入的全屏视频（在 canvas 之上、#root 之下） */
       "#wcds-video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; transition: opacity .6s ease; background: transparent; display: block; }",
       /* Stage 4：随歌换节奏的跳舞层（淡在背景里，插在 canvas 之前 → 频谱柱画在它上面；透明度由 JS 逐帧驱动） */
-      "#wcds-dance { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; background: transparent; display: block; filter: saturate(.8) brightness(1.04); }",
+      "#wcds-dance, #wcds-dance-b { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; pointer-events: none; opacity: 0; background: transparent; display: block; filter: saturate(.8) brightness(1.04); }",
       /* Stage 8：程序化双人骨骼舞 canvas（最底层，插在频谱 canvas 之前；透明度由 JS 淡入淡出） */
       "#wcds-dancer { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; pointer-events: none; opacity: 0; display: none; }",
       ".wcds-controls { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: flex; gap: 8px; align-items: center; pointer-events: auto; font: 500 12px/1.2 var(--dsw-font-family, system-ui, sans-serif); }",
@@ -65,7 +65,9 @@ window.__ModuleLoader__.load({
       dances: [],          // [{ id, title, opacity, url }]（来自 /status）
       tempo: null,         // 最新节拍快照 { bpm, conf, active, energy, nextBeatInMs, at }（只用来做拍点脉动）
       danceCurrent: null,  // 当前应展示的舞段 { id, title, url, opacity, songId, songTitle, fallback }
-      danceEl: null,       // <video id="wcds-dance">
+      danceEl: null,       // 前台 <video id="wcds-dance">（双缓冲的前台）
+      danceElB: null,      // 后台 <video id="wcds-dance-b">（预载下一单元/新舞段首单元）
+      dancePendingSwitch: null, // 待切换舞段（新歌/舞种换档）：等当前动作单元跳完在边界上换
       danceClipId: null,
       danceVisible: false,
       danceOpacity: 0,
@@ -289,6 +291,8 @@ window.__ModuleLoader__.load({
       syncDance();
       hideDance();
       if (S.danceEl) { try { S.danceEl.pause(); } catch (e) {} S.danceOpacity = 0; S.danceEl.style.opacity = "0"; S.danceClipId = null; }
+      if (S.danceElB) { try { S.danceElB.pause(); } catch (e) {} S.danceElB.style.opacity = "0"; }
+      S.dancePendingSwitch = null;
     }
 
     // ---------------- Stage 3：cue（歌 → 跳舞视频） ----------------
@@ -336,17 +340,23 @@ window.__ModuleLoader__.load({
     // ---------------- Stage 5：歌 → 舞段的跳舞层（淡在频谱柱后面） ----------------
     function ensureDanceVideo() {
       if (S.danceEl) return S.danceEl;
-      var v = document.createElement("video");
-      v.id = "wcds-dance";
-      v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true;
-      v.setAttribute("muted", ""); v.setAttribute("aria-hidden", "true");
-      v.preload = "auto";
-      // 动作单元边界检查挂到 timeupdate 上，不依赖 rAF（窗口失焦/后台时 rAF 会被节流）
-      v.addEventListener("timeupdate", function () { seqTick(); });
-      // 插在 canvas 之前：频谱柱画在跳舞视频之上，页面 UI 又在频谱之上
-      document.body.insertBefore(v, S.canvas || document.body.firstChild);
-      S.danceEl = v;
-      return v;
+      var make = function (id) {
+        var v = document.createElement("video");
+        v.id = id;
+        v.muted = true; v.loop = false; v.playsInline = true; v.autoplay = true;
+        v.setAttribute("muted", ""); v.setAttribute("aria-hidden", "true");
+        v.preload = "auto";
+        v.style.opacity = "0";
+        // 动作单元边界检查挂到 timeupdate 上（只有前台元素触发），不依赖 rAF（窗口失焦/后台时 rAF 会被节流）
+        v.addEventListener("timeupdate", function () { if (v === S.danceEl) seqTick(); });
+        // 插在 canvas 之前：频谱柱画在跳舞视频之上，页面 UI 又在频谱之上
+        document.body.insertBefore(v, S.canvas || document.body.firstChild);
+        return v;
+      };
+      // Stage 14 双缓冲：前台在放，后台预载下一单元（换片段/换舞种时直接交换，不重新 load）
+      S.danceEl = make("wcds-dance");
+      S.danceElB = make("wcds-dance-b");
+      return S.danceEl;
     }
 
     function hideDance() {
@@ -362,11 +372,16 @@ window.__ModuleLoader__.load({
       }, 900);
     }
 
-    // ---- 跳舞编排（Stage 7）：细粒度动作单元 + 姿态衔接 + 踩拍切段 ----
+// ---- 跳舞编排（Stage 7 起；Stage 14 重写为「双缓冲无缝衔接」）----
     // 每个动作单元带能量 energy 和首/尾姿态描述子 p0/p1（16×9 灰度格子向量的余弦相似度，剪影里≈姿态+站位）。
     // 换段时：按歌曲 BPM 分档（high≥120 / mid / low≤100）过滤能量 → 在候选里挑「起点姿态最接近当前结束姿态」的下一段
-    //（允许左右镜像来提升匹配）→ 播放速率量化为整数拍，让切点落在拍子上；换到下一段时如果快接近拍点就等到拍点再切。
-    // 没有 units 的老素材退回整段循环。
+    //（允许左右镜像来提升匹配）→ 播放速率按整拍校准，让切点落在拍子上（Stage 14 起不再暂停定格等拍，改成微调速率对齐拍点）。
+    //
+    // Stage 14 无缝衔接（解决「片段切换有停顿感」）：
+    //   ① 两个 <video> 双缓冲：前台 #wcds-dance 在放，后台 #wcds-dance-b 预载下一段。
+    //      每个单元一开始就预选下一段：同片段内物理连续的下一段 → 直接接着播（不 seek、不换元素）；
+    //      跨片段 / 同片段跳位置 → 后台元素提前 load + seek 到目标单元起点，边界一到直接交换前后台（不重新 load、没有加载/黑帧空档）。
+    //   ② 舞种切换（BPM 跨档）不再把当前动作腰斩：宿主先确认新舞种稳定 2.5s 才下发新舞段；客户端把新舞段首单元预载到后台，等当前单元跳完在边界上换上来。
     var POSE_COLS = 16, POSE_ROWS = 9;
     function poseFlip(p) {
       var o = new Array(p.length);
@@ -389,6 +404,10 @@ window.__ModuleLoader__.load({
       var t = S.tempo;
       if (!t || !t.active || !(t.conf >= 0.45) || !(t.bpm > 0)) return 1;
       return Math.max(0.82, Math.min(1.3, t.bpm / 118));
+    }
+    function danceById(id) {
+      for (var i = 0; i < S.dances.length; i++) if (S.dances[i].id === id) return S.dances[i];
+      return null;
     }
     // ---- Stage 10：按拍组合引擎 —— 同舞种多片段「单元池」+ 每首歌专属随机种子 ----
     // 同一首歌（同 songId/标题 + 舞种 + BPM）每次播放组合出的路线一致；不同歌/不同 BPM → 种子不同 → 路线不同。
@@ -437,7 +456,7 @@ window.__ModuleLoader__.load({
       else if (tier === "low") pick = all.filter(function (i) { return units[i].energy <= 0.6; });
       return pick.length >= 2 ? pick : all;
     }
-    /** 给「当前结束姿态」挑最搭的下一段（含镜像判断）。返回 { idx, flip, score }；随机量来自该歌专属 rand。 */
+    /** 给「当前结束姿态」挑最搭的下一段（含镜像判断）。返回 { idx, flip }；随机量来自该歌专属 rand。 */
     function pickNextUnit(seq) {
       var units = seq.units;
       var pool = tierPool(units, seq.tier);
@@ -485,8 +504,24 @@ window.__ModuleLoader__.load({
       if (d < 0) d += beatMs;
       return d;
     }
-    function startDanceSeq(d) {
-      var v = ensureDanceVideo();
+    /** Stage 14：不冻结等拍，而是算一个速率让这段动作刚好在下一个/下下个…拍点上结束（速率超出 0.82–1.30 就退回整拍量化）。 */
+    function beatRate(dur) {
+      var t = S.tempo;
+      if (t && t.active && t.conf >= 0.45 && t.bpm > 0 && dur > 0.2) {
+        var beatMs = 60000 / t.bpm;
+        var nb = msToNextBeat();
+        if (nb <= 25) nb += beatMs;            // 几乎就在拍上 → 瞄准再下一个拍
+        var beats = Math.max(1, Math.round((dur * 1000 + nb) / beatMs));
+        var span = beats * beatMs - nb;         // 从「现在」到第 beats 个拍点的时长
+        if (span > 250) {
+          var r = (dur * 1000) / span;
+          if (r >= 0.82 && r <= 1.30) return r;
+        }
+      }
+      return unitRate(dur);
+    }
+    /** 新建一个「单元编排状态」（不动前台元素；用于首次起播 / 舞种切换时预载到后台）。 */
+    function makeDanceSeq(d) {
       var pool = buildDancePool(d);
       var bpm0 = (S.tempo && S.tempo.bpm) ? Math.round(S.tempo.bpm) : 0;
       // 已识别的歌 → 歌曲 id 决定种子（同一首歌每次路线一致）；未识别的歌 → 每次开播加时间盐（不同歌/不同次不重样）
@@ -496,70 +531,210 @@ window.__ModuleLoader__.load({
         : String(d.id || "") + "|" + String(d.style || "") + "|" + bpm0 + "|" + Math.floor(Date.now() / 1000);
       var clipSet = {}, poolClips = [];
       for (var i = 0; i < pool.length; i++) { var cid = pool[i].clipId || d.id; if (!clipSet[cid]) { clipSet[cid] = 1; poolClips.push(cid); } }
-      S.danceSeq = {
-        clipId: d.id, units: pool, tier: null, lastUnit: -1, prevUnit: -1, idx: -1, unit: null, rate: 1, flip: false, pending: null,
-        playingClip: d.id, srcPending: false, seed: seedKey, rand: mulberry32(strHash(seedKey)), poolClips: poolClips, switches: 0
+      return {
+        clipId: d.id, clipUrl: d.url, style: d.style || "", units: pool, tier: null, lastUnit: -1, prevUnit: -1, idx: -1, unit: null,
+        rate: 1, flip: false, pending: null, loading: false,
+        playingClip: d.id, srcPending: false, seed: seedKey, rand: mulberry32(strHash(seedKey)), poolClips: poolClips, switches: 0,
+        next: null, prepTok: 0, slow: 0
       };
+    }
+    function startDanceSeq(d) {
+      var v = ensureDanceVideo();
+      S.danceSeq = makeDanceSeq(d);
+      S.danceSeq.playingClip = d.id;
       v.loop = false;
       advanceDanceUnit(true);
     }
+    // ---- Stage 14 双缓冲：后台预载 ----
+    /** 后台元素预载 seq.next 指向的目标单元（换片段/跳位置才需要；同片段连续段直接接着播不用预载）。 */
+    function loadBackFor(seq, target) {
+      var back = S.danceElB;
+      if (!back || !target) return;
+      var tok = ++seq.prepTok;
+      target._tok = tok;
+      var wantSrc = target.url, start = target.start || 0, clipId = target.clipId;
+      var alive = function () { return S.danceSeq === seq && seq.next === target && target._tok === tok; };
+      var markReady = function () { if (alive()) target.ready = true; };
+      var seekBack = function () {
+        if (!alive()) return;
+        try { back.pause(); } catch (e) {}
+        if (Math.abs((back.currentTime || 0) - start) < 0.04) { markReady(); return; }
+        var onSeeked = function () { back.removeEventListener("seeked", onSeeked); markReady(); try { back.pause(); } catch (e) {} };
+        back.addEventListener("seeked", onSeeked);
+        try { back.currentTime = start; } catch (e) { markReady(); }
+        setTimeout(function () {
+          if (!alive()) return;
+          if (back.readyState >= 2 && Math.abs((back.currentTime || 0) - start) < 0.15) markReady();
+        }, 600);
+      };
+      var needLoad = back.getAttribute("data-src") !== wantSrc || back.getAttribute("data-clip") !== clipId;
+      if (needLoad) {
+        try { back.pause(); } catch (e) {}
+        back.setAttribute("data-clip", clipId);
+        back.setAttribute("data-src", wantSrc);
+        var onMeta = function () { back.removeEventListener("loadedmetadata", onMeta); seekBack(); };
+        back.addEventListener("loadedmetadata", onMeta);
+        try { back.src = wantSrc; back.load(); } catch (e) {}
+      } else if (back.readyState >= 1) {
+        seekBack();
+      } else {
+        var onMeta2 = function () { back.removeEventListener("loadedmetadata", onMeta2); seekBack(); };
+        back.addEventListener("loadedmetadata", onMeta2);
+      }
+    }
+    /** 预选下一段：有「待切换舞种」就先预载新舞段首单元；否则预选本序列的下一单元（连续段不预载）。 */
+    function prepBack(seq) {
+      var back = S.danceElB;
+      if (!back || !seq) return;
+      var target = null;
+      var pend = S.dancePendingSwitch;
+      if (pend && pend.url && pend.id !== seq.clipId) {
+        var seq2 = makeDanceSeq(pend);
+        seq2.playingClip = pend.id;
+        if (seq2.units && seq2.units.length) {
+          var pickS = pickNextUnit(seq2);
+          var u2 = seq2.units[pickS.idx];
+          if (u2) target = { kind: "switch", seq2: seq2, idx: pickS.idx, flip: pickS.flip, clipId: u2.clipId || seq2.clipId, url: u2.url || seq2.clipUrl, start: u2.start || 0, contiguous: false };
+        }
+      }
+      if (!target && seq.units && seq.units.length) {
+        var pick = pickNextUnit(seq);
+        var u = pick && seq.units[pick.idx];
+        if (u) {
+          var uClip = u.clipId || seq.clipId;
+          var contiguous = !!(uClip === seq.playingClip && seq.unit && Math.abs((u.start || 0) - seq.unit.end) < 0.08);
+          target = { kind: "unit", idx: pick.idx, flip: pick.flip, clipId: uClip, url: u.url || seq.clipUrl, start: u.start || 0, contiguous: contiguous };
+        }
+      }
+      seq.next = target;
+      if (!target) return;
+      target.ready = false;
+      if (target.contiguous) return;
+      loadBackFor(seq, target);
+    }
+    /** 交换前后台：后台已就位在目标单元起点 → 起播后台、暂停前台、对调指针（零加载空档）。 */
+    function swapToBack(seq, k, flip, rate) {
+      var back = S.danceElB, front = S.danceEl, u = seq.units[k];
+      if (!back || !front || !u) return false;
+      seq.prevUnit = seq.lastUnit; seq.lastUnit = k; seq.idx = k; seq.unit = u;
+      seq.flip = !!flip; seq.rate = rate; seq.pending = null; seq.next = null; seq.loading = false;
+      seq.playingClip = u.clipId || seq.clipId;
+      seq.switches = (seq.switches || 0) + 1;
+      back.setAttribute("data-clip", seq.playingClip);
+      try { back.playbackRate = rate; } catch (e) {}
+      try { back.style.transform = flip ? "scaleX(-1)" : ""; } catch (e) {}
+      if (Math.abs((back.currentTime || 0) - (u.start || 0)) > 0.12) { try { back.currentTime = u.start || 0; } catch (e) {} }
+      try { var p = back.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+      try { front.pause(); } catch (e) {}
+      front.style.opacity = "0";
+      back.style.opacity = S.danceOpacity.toFixed(3);
+      S.danceEl = back; S.danceElB = front;
+      return true;
+    }
+    /** 同片段连续段：前台继续播（不 seek、不换元素），只更新速率/镜像。 */
+    function startUnitOnFront(seq, k, flip, rate) {
+      var v = S.danceEl, u = seq.units[k];
+      seq.prevUnit = seq.lastUnit; seq.lastUnit = k; seq.idx = k; seq.unit = u;
+      seq.flip = !!flip; seq.rate = rate; seq.pending = null; seq.next = null; seq.loading = false;
+      try { v.playbackRate = rate; } catch (e) {}
+      try { v.style.transform = flip ? "scaleX(-1)" : ""; } catch (e) {}
+      if (v.paused) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
+    }
+    /** 慢路径：前台换 src / seek 后起播（首次起播、预载没赶上时的兜底）。 */
     function applyDanceUnit(k, flip, rate) {
       var v = S.danceEl, seq = S.danceSeq;
       if (!v || !seq || !seq.units[k]) return;
       var u = seq.units[k];
+      var wantClip = u.clipId || seq.clipId, wantSrc = u.url || seq.clipUrl;
       seq.prevUnit = seq.lastUnit; seq.lastUnit = k; seq.idx = k; seq.unit = u;
-      seq.flip = !!flip; seq.rate = rate; seq.pending = null;
+      seq.flip = !!flip; seq.rate = rate; seq.pending = null; seq.next = null;
       var start = function () {
         if (S.danceSeq !== seq || seq.unit !== u) return;
-        seq.srcPending = false;
+        seq.loading = false;
         try { v.currentTime = u.start || 0; } catch (e) {}
         try { v.playbackRate = rate; } catch (e) {}
         try { v.style.transform = flip ? "scaleX(-1)" : ""; } catch (e) {}
         if (v.paused) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
       };
-      if (u.clipId && u.url && u.clipId !== seq.playingClip) {
-        // 跨片段组合：换 <video> 的 src，等新片段首帧就绪后再定位到该动作单元起点
-        seq.playingClip = u.clipId;
-        seq.srcPending = true;
+      if (wantClip !== seq.playingClip || v.getAttribute("data-clip") !== wantClip) {
+        // 跨片段（兜底）：前台重新加载
+        seq.playingClip = wantClip;
         seq.switches = (seq.switches || 0) + 1;
+        seq.loading = true;
         try { v.pause(); } catch (e) {}
-        v.onloadeddata = start;
-        v.src = u.url;
-        try { v.load(); } catch (e) {}
+        v.setAttribute("data-clip", wantClip);
+        v.setAttribute("data-src", wantSrc);
+        v.onloadeddata = function () {
+          v.onloadeddata = null;
+          if (S.danceSeq !== seq || seq.unit !== u) return;
+          start();
+        };
+        try { v.src = wantSrc; v.load(); } catch (e) { seq.loading = false; }
       } else {
+        // 同片段：物理连续就不 seek（直接接着播）；否则 seek 到单元起点
+        if (Math.abs((v.currentTime || 0) - (u.start || 0)) > 0.12) { try { v.currentTime = u.start || 0; } catch (e) {} }
         start();
       }
     }
+    /** 当前单元跳完 → 换下一段：优先用后台预载好的（换舞种 / 跨片段），否则同片段连续接着播，再不济走慢路径。 */
     function advanceDanceUnit(reset) {
       var v = S.danceEl, seq = S.danceSeq;
       if (!v || !seq || !seq.units || !seq.units.length) return;
       var tier = songTier();
       if (reset || tier !== seq.tier) { seq.tier = tier; seq.prevUnit = -1; }
+      var nx = reset ? null : seq.next;
+      // ① 舞种切换到点：换预载好的新舞段首单元（等当前动作跳完才换，不腰斩）
+      if (nx && nx.kind === "switch" && nx.ready && nx.seq2) {
+        var pend = S.dancePendingSwitch;
+        var seq2 = nx.seq2;
+        S.danceSeq = seq2;
+        if (pend && pend.id === seq2.clipId) {
+          S.danceCurrent = pend;
+          S.danceClipId = pend.id;
+          S.danceBaseOpacity = pend.opacity > 0 ? pend.opacity : 0.16;
+          S.dancePendingSwitch = null;
+        }
+        seq2.playingClip = seq2.clipId;
+        var u2 = seq2.units[nx.idx];
+        swapToBack(seq2, nx.idx, nx.flip, beatRate(u2.end - u2.start));
+        prepBack(seq2);
+        return;
+      }
+      // ② 同片段连续段：不 seek 不换元素，直接接着播
+      if (nx && nx.kind === "unit" && nx.contiguous) {
+        var uc = seq.units[nx.idx];
+        startUnitOnFront(seq, nx.idx, nx.flip, beatRate(uc.end - uc.start));
+        prepBack(seq);
+        return;
+      }
+      // ③ 后台预载好的下一段（跨片段 / 同片段跳位置）：交换前后台
+      if (nx && nx.kind === "unit" && nx.ready) {
+        var ub = seq.units[nx.idx];
+        swapToBack(seq, nx.idx, nx.flip, beatRate(ub.end - ub.start));
+        prepBack(seq);
+        return;
+      }
+      // ④ 兜底（刚起播 / 预载还没 ready）：现挑一段走慢路径
       var pick = pickNextUnit(seq);
       var u = seq.units[pick.idx];
-      var rate = unitRate(u.end - u.start);
-      var nb = msToNextBeat();
-      // 踩拍：当前动作先播完，若下一个拍点 ≤0.42s 到达就原地等拍（舞蹈允许略慢于音乐，宁可等半拍也不抢拍）
-      if (nb > 0 && nb <= 420) {
-        try { v.pause(); } catch (e) {}
-        seq.pending = { idx: pick.idx, flip: pick.flip, rate: rate, at: Date.now() + nb };
-      } else {
-        applyDanceUnit(pick.idx, pick.flip, rate);
-      }
+      seq.slow = (seq.slow || 0) + 1;
+      applyDanceUnit(pick.idx, pick.flip, beatRate(u.end - u.start));
+      prepBack(seq);
     }
     function seqTick() {
       var seq = S.danceSeq, v = S.danceEl;
       if (!seq || !v || !S.danceVisible || S.cue || v.readyState < 2) return;
       if (seq.pending) {
-        if (Date.now() >= seq.pending.at || Date.now() - (seq.pending.at - 450) > 1200) {
+        if (Date.now() >= seq.pending.at) {
           var pd = seq.pending;
           applyDanceUnit(pd.idx, pd.flip, pd.rate);
         }
         return;
       }
-      if (seq.srcPending) return; // 正在换片段加载中，别用旧 src 的 currentTime 误判
+      if (seq.loading) return; // 正在换源加载中
       if (!seq.unit) return;
       if (v.ended || v.currentTime >= seq.unit.end - 0.03) advanceDanceUnit(false);
+      else if (!seq.next) prepBack(seq); // 预选被提前用掉（比如刚切过舞种）→ 补预选
     }
     function onDanceLoaded(clipId) {
       var d = S.danceCurrent, v = S.danceEl;
@@ -586,13 +761,13 @@ window.__ModuleLoader__.load({
       if (Math.abs(dTarget - S.danceOpacity) < 0.004) S.danceOpacity = dTarget;
       v.style.opacity = S.danceOpacity.toFixed(3);
       if (S.danceOpacity === 0 && !S.danceVisible && !v.paused) { try { v.pause(); } catch (e) {} }
-      // 窗口在后台时 Chromium 可能把视频暂停；这里周期性把它拉起来（踩拍定格等拍点期间除外）
-      var waitingBeat = !!(S.danceSeq && (S.danceSeq.pending || S.danceSeq.srcPending));
-      if (S.danceVisible && v.paused && !waitingBeat && Date.now() - S.dancePlayTryAt > 500) {
+      // 窗口在后台时 Chromium 可能把视频暂停；这里周期性把它拉起来（换源加载期间除外）
+      var waitingLoad = !!(S.danceSeq && (S.danceSeq.pending || S.danceSeq.loading));
+      if (S.danceVisible && v.paused && !waitingLoad && Date.now() - S.dancePlayTryAt > 500) {
         S.dancePlayTryAt = Date.now();
         try { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
       }
-      // 动作单元播完 → 挑姿态最搭的下一段（姿态匹配 + 踩拍）
+      // 动作单元播完 → 挑姿态最搭的下一段（姿态匹配 + 拍点对齐）
       seqTick();
     }
     function startDanceTicker() {
@@ -615,27 +790,42 @@ window.__ModuleLoader__.load({
     function syncDance() {
       var d = S.danceCurrent;
       var want = !!(d && d.url && S.skinOn && !S.cue);
-      if (!want) { hideDance(); return; }
+      if (!want) { S.dancePendingSwitch = null; hideDance(); return; }
       var v = ensureDanceVideo();
       S.danceBaseOpacity = d.opacity > 0 ? d.opacity : 0.16;
-      if (S.danceClipId !== d.id) {
-        S.danceClipId = d.id;
-        S.danceSeq = null;
-        var clipId = d.id;
-        v.onloadeddata = function () { onDanceLoaded(clipId); };
-        v.src = d.url;
-        S.danceVisible = true;
-      } else {
+      if (S.danceClipId === d.id) {
+        S.dancePendingSwitch = null;
         S.danceVisible = true;
         if (v.readyState >= 2) {
           if (d.units && d.units.length > 1) {
             if (!S.danceSeq || S.danceSeq.clipId !== d.id) startDanceSeq(d);
-            else if (v.paused && !S.danceSeq.pending) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
+            else if (v.paused && !S.danceSeq.pending && !S.danceSeq.loading) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
           } else if (v.paused) {
             try { var p2 = v.play(); if (p2 && p2.catch) p2.catch(function () {}); } catch (e) {}
           }
         }
+        return;
       }
+      // 进来的是另一段（换歌 / 舞种换档）
+      if (S.danceSeq && S.danceSeq.unit && S.danceVisible && S.danceClipId && S.skinOn && !S.cue) {
+        // Stage 14：正在跳 → 不硬切；让新舞段首单元在后台预载，等当前动作单元跳完（边界）再换上来
+        var samePend = S.dancePendingSwitch && S.dancePendingSwitch.id === d.id && S.dancePendingSwitch.url === d.url;
+        S.dancePendingSwitch = d;
+        var cur = danceById(S.danceClipId);
+        if (cur) S.danceCurrent = cur; // 保持指向当前正在放的舞段，等边界处再正式替换
+        if (!samePend || !S.danceSeq.next || S.danceSeq.next.kind !== "switch") { S.danceSeq.next = null; prepBack(S.danceSeq); }
+        return;
+      }
+      // 首次 / 空闲 → 直接切
+      S.dancePendingSwitch = null;
+      S.danceClipId = d.id;
+      S.danceSeq = null;
+      var clipId = d.id;
+      v.setAttribute("data-clip", clipId);
+      v.setAttribute("data-src", d.url);
+      v.onloadeddata = function () { v.onloadeddata = null; onDanceLoaded(clipId); };
+      v.src = d.url;
+      S.danceVisible = true;
     }
 
     function sourceLabel(v) {
@@ -1049,7 +1239,8 @@ window.__ModuleLoader__.load({
       S.video = null; S.cue = null; S.cueId = null;
       if (S.danceFadeTimer) { clearTimeout(S.danceFadeTimer); S.danceFadeTimer = 0; }
       if (S.danceEl && S.danceEl.parentNode) S.danceEl.parentNode.removeChild(S.danceEl);
-      S.danceEl = null; S.danceClipId = null; S.danceVisible = false; S.danceOpacity = 0;
+      if (S.danceElB && S.danceElB.parentNode) S.danceElB.parentNode.removeChild(S.danceElB);
+      S.danceEl = null; S.danceElB = null; S.dancePendingSwitch = null; S.danceClipId = null; S.danceVisible = false; S.danceOpacity = 0;
       S.tempo = null; S.dances = []; S.danceCurrent = null; S.danceSeq = null;
       if (S.rigCanvas && S.rigCanvas.parentNode) S.rigCanvas.parentNode.removeChild(S.rigCanvas);
       S.rigCanvas = null; S.rigCtx = null; S.rig = null; S.rigOpacity = 0; S.rigStyle = null; S.lastFrameAt = 0; S.lastLoudAt = 0;
