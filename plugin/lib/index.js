@@ -199,7 +199,9 @@ export function apply(ctx) {
         while (bpmHist.length && bpmHist[0].t < t - BPM_HIST_MS) bpmHist.shift();
         lastTempoSilentAt = 0;
       } else {
-        if (!lastTempoSilentAt) lastTempoSilentAt = t;
+        // 注意：只有真的「没声音」（!snap.active）才算静音间隙；active 只是 conf<0.45 的低置信快照不能当静音，
+        // 否则 conf 在 0.45 上下抖时会每隔几秒误判一次 song boundary（中位数历史被反复清空）。
+        if (!snap.active && !lastTempoSilentAt) lastTempoSilentAt = t;
         jumpCand = null;
       }
       broadcastEvent("tempo", snap);
