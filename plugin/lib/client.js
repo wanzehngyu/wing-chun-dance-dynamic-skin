@@ -46,7 +46,11 @@ window.__ModuleLoader__.load({
       ".wcds-controls { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: flex; gap: 8px; align-items: center; pointer-events: auto; font: 500 12px/1.2 var(--dsw-font-family, system-ui, sans-serif); }",
       ".wcds-btn { padding: 6px 10px; border-radius: 999px; border: 1px solid rgba(127,127,127,.35); background: rgba(127,127,127,.14); color: inherit; cursor: pointer; }",
       ".wcds-btn:hover { background: rgba(127,127,127,.26); }",
-      ".wcds-tip { position: fixed; right: 16px; bottom: 48px; z-index: 60; max-width: 340px; padding: 6px 10px; border-radius: 8px; background: rgba(0,0,0,.72); color: #fff; font: 12px/1.4 var(--dsw-font-family, system-ui, sans-serif); pointer-events: none; }"
+      ".wcds-tip { position: fixed; right: 16px; bottom: 48px; z-index: 60; max-width: 340px; padding: 6px 10px; border-radius: 8px; background: rgba(0,0,0,.72); color: #fff; font: 12px/1.4 var(--dsw-font-family, system-ui, sans-serif); pointer-events: none; }",
+      ".wcds-panel { position: fixed; right: 16px; bottom: 52px; z-index: 61; display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(0,0,0,.72); color: #fff; font: 500 12px/1.3 var(--dsw-font-family, system-ui, sans-serif); pointer-events: auto; }",
+      ".wcds-row { display: flex; align-items: center; gap: 8px; }",
+      ".wcds-row input[type=range] { width: 130px; accent-color: #38bdf8; }",
+      ".wcds-row select { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.3); border-radius: 6px; padding: 2px 6px; font: inherit; }"
     ].join("\n");
 
     // ---------------- 状态 ----------------
@@ -76,6 +80,9 @@ window.__ModuleLoader__.load({
       danceFadeTimer: 0,
       dancePlayTryAt: 0,
       danceSeq: null,      // 动作单元编排状态：{ clipId, units, tier, lastUnit, prevUnit, idx, unit, rate, flip, pending }
+      opacityOverride: 0,  // Stage 17：设置面板里调的舞蹈透明度（0 = 用素材自带 0.15；否则 0.05–0.30 覆盖）
+      stylePref: "auto",   // Stage 17：设置面板里的舞种模式 auto | hiphop | ballet（和宿主 /ctl?style= 同步）
+      showSettings: false, // 设置面板是否展开
       danceTicker: 0,      // 后台定时器（rAF 停摆时接管跳舞层淡入淡出/换段）
       lastPaintAt: 0,      // 上次 rAF paint 的时间戳
       // Stage 8：程序化双人骨骼舞
@@ -220,6 +227,10 @@ window.__ModuleLoader__.load({
                 bump();
               }
               S.dances = (j && Array.isArray(j.dances)) ? j.dances : [];
+              if (j && (j.stylePref === "auto" || j.stylePref === "hiphop" || j.stylePref === "ballet") && j.stylePref !== S.stylePref) {
+                S.stylePref = j.stylePref;
+                try { localStorage.setItem("wcds_stylePref", j.stylePref); } catch (e) {}
+              }
               if (j && j.tempo && j.tempo.bpm > 0) S.tempo = j.tempo;
               S.danceCurrent = (j && j.dance && j.dance.url) ? {
                 id: j.dance.dance, title: j.dance.title, url: j.dance.url, opacity: j.dance.opacity,
@@ -770,7 +781,7 @@ window.__ModuleLoader__.load({
         if (pend && pend.id === seq2.clipId) {
           S.danceCurrent = pend;
           S.danceClipId = pend.id;
-          S.danceBaseOpacity = pend.opacity > 0 ? pend.opacity : 0.16;
+          S.danceBaseOpacity = danceBaseOpacity(pend);
           S.dancePendingSwitch = null;
         }
         seq2.playingClip = seq2.clipId;
@@ -886,7 +897,7 @@ window.__ModuleLoader__.load({
       var want = !!(d && d.url && S.skinOn && !S.cue);
       if (!want) { S.dancePendingSwitch = null; hideDance(); return; }
       var v = ensureDanceVideo();
-      S.danceBaseOpacity = d.opacity > 0 ? d.opacity : 0.16;
+      S.danceBaseOpacity = danceBaseOpacity(d);
       if (S.danceClipId === d.id) {
         S.dancePendingSwitch = null;
         S.danceVisible = true;
@@ -932,6 +943,36 @@ window.__ModuleLoader__.load({
       };
       try { holder.src = d.url; holder.load(); } catch (e) {}
       S.danceVisible = true;
+    }
+
+    /** Stage 17：跳舞层的基准不透明度 = 用户在设置面板调的值（若有）否则素材自带的 opacity。 */
+    function danceBaseOpacity(d) {
+      return S.opacityOverride > 0 ? S.opacityOverride : (d && d.opacity > 0 ? d.opacity : 0.16);
+    }
+    function setDanceOpacity(v) {
+      v = Number(v);
+      if (!(v > 0)) v = 0;
+      v = Math.max(0.05, Math.min(0.30, v));
+      S.opacityOverride = Math.round(v * 100) / 100;
+      try { localStorage.setItem("wcds_opacity", String(S.opacityOverride)); } catch (e) {}
+      if (S.danceCurrent) S.danceBaseOpacity = danceBaseOpacity(S.danceCurrent);
+      bump();
+    }
+    function setStylePref(v) {
+      if (v !== "auto" && v !== "hiphop" && v !== "ballet") v = "auto";
+      S.stylePref = v;
+      try { localStorage.setItem("wcds_stylePref", v); } catch (e) {}
+      try { fetch(NATIVE_BASE + "/ctl?style=" + encodeURIComponent(v)).catch(function () {}); } catch (e) {}
+      setStatus("舞种模式：" + (v === "auto" ? "自动（按歌曲节奏分档）" : v === "hiphop" ? "只跳街舞" : "只跳芭蕾"));
+      bump();
+    }
+    function loadPrefs() {
+      try {
+        var op = Number(localStorage.getItem("wcds_opacity") || 0);
+        if (op >= 0.05 && op <= 0.30) S.opacityOverride = Math.round(op * 100) / 100;
+        var sp = localStorage.getItem("wcds_stylePref");
+        if (sp === "auto" || sp === "hiphop" || sp === "ballet") S.stylePref = sp;
+      } catch (e) {}
     }
 
     function sourceLabel(v) {
@@ -1329,6 +1370,7 @@ window.__ModuleLoader__.load({
         S.ctx2d = c.getContext("2d");
       }
       document.body.classList.add(BODY_CLASS);
+      loadPrefs();
       try { window.__WCDS__ = S; } catch (e) {} // 调试用：可在 DevTools 里看跳舞层状态
       startDanceTicker();
       startNative();
@@ -1347,7 +1389,7 @@ window.__ModuleLoader__.load({
       if (S.danceEl && S.danceEl.parentNode) S.danceEl.parentNode.removeChild(S.danceEl);
       if (S.danceElB && S.danceElB.parentNode) S.danceElB.parentNode.removeChild(S.danceElB);
       S.danceEl = null; S.danceElB = null; S.dancePendingSwitch = null; S.danceFade = null; S.danceClipId = null; S.danceVisible = false; S.danceOpacity = 0;
-      S.tempo = null; S.dances = []; S.danceCurrent = null; S.danceSeq = null;
+      S.tempo = null; S.dances = []; S.danceCurrent = null; S.danceSeq = null; S.showSettings = false;
       if (S.rigCanvas && S.rigCanvas.parentNode) S.rigCanvas.parentNode.removeChild(S.rigCanvas);
       S.rigCanvas = null; S.rigCtx = null; S.rig = null; S.rigOpacity = 0; S.rigStyle = null; S.lastFrameAt = 0; S.lastLoudAt = 0;
       if (S.canvas && S.canvas.parentNode) S.canvas.parentNode.removeChild(S.canvas);
@@ -1384,7 +1426,27 @@ window.__ModuleLoader__.load({
         title: "原生采集不可用时的回退：用浏览器的屏幕共享抓系统音频（会弹 Chrome 共享弹窗）",
         onClick: startLive
       }, S.mode === "live" ? "🎧 断开系统音频" : "🎧 接入系统音频（共享）");
+      var curOp = S.opacityOverride > 0 ? S.opacityOverride : (S.danceBaseOpacity || 0.15);
+      // 传字符串，避免渲染出重复的小数位
+      curOp = Math.round(curOp * 100) / 100;
+      var settingsPanel = S.showSettings ? h("div", { className: "wcds-panel" },
+        h("div", { className: "wcds-row" },
+          h("span", null, "舞蹈透明度"),
+          h("input", { type: "range", min: 0.05, max: 0.30, step: 0.01, value: curOp, "aria-label": "舞蹈透明度",
+            onChange: function (e) { setDanceOpacity(e.target.value); } }),
+          h("span", null, curOp.toFixed(2))
+        ),
+        h("div", { className: "wcds-row" },
+          h("span", null, "舞种模式"),
+          h("select", { value: S.stylePref, "aria-label": "舞种模式", onChange: function (e) { setStylePref(e.target.value); } },
+            h("option", { value: "auto" }, "自动（按歌曲节奏分档）"),
+            h("option", { value: "hiphop" }, "只跳街舞"),
+            h("option", { value: "ballet" }, "只跳芭蕾")
+          )
+        )
+      ) : null;
       return h(React.Fragment, null,
+        settingsPanel,
         h("div", { className: "wcds-controls" },
           h("button", {
             className: "wcds-btn",
@@ -1398,9 +1460,15 @@ window.__ModuleLoader__.load({
             title: "程序化双人卡通骨骼舞：随节拍自动切动作（≥120BPM 街舞 / ≤100BPM 芭蕾）",
             onClick: function () { S.rigOn = !S.rigOn; bump(); }
           }, S.rigOn ? "🕺 舞蹈：开" : "🕺 舞蹈：关"),
-          fallbackBtn
+          fallbackBtn,
+          h("button", {
+            className: "wcds-btn",
+            type: "button",
+            title: "设置：舞蹈透明度、舞种模式（自动 / 只街舞 / 只芭蕾）",
+            onClick: function () { S.showSettings = !S.showSettings; bump(); }
+          }, S.showSettings ? "⚙ 收起设置" : "⚙ 设置")
         ),
-        S.status ? h("div", { className: "wcds-tip" }, S.status) : null
+        (!S.showSettings && S.status) ? h("div", { className: "wcds-tip" }, S.status) : null
       );
     }
 

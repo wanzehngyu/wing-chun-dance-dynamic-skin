@@ -1,7 +1,7 @@
 {
   "name": "wing-chun-dance-dynamic-skin",
-  "version": "0.0.1",
-  "description": "Wing Chun Dance Dynamic Skin — audio-reactive dynamic skin for DeepSeek Harness (dsh): a spectrum layer behind the Web UI, with a music-triggered video cue as the end goal.",
+  "version": "0.1.0",
+  "description": "Wing Chun Dance Dynamic Skin — audio-reactive dynamic skin for DeepSeek Harness (dsh): full-screen spectrum + beat-aligned AI dance background, with built-in hiphop & ballet move libraries.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -25,7 +25,11 @@
     "native/macos/wcds-audio.swift",
     "native/macos/README.md",
     "lib/fp.js",
-    "tools/wcds-cue.mjs"
+    "tools/wcds-cue.mjs",
+    "tools/wcds-dance.mjs",
+    "lib/tempo.js",
+    "assets/dance/manifest.json",
+    "assets/dance/*.mp4"
   ],
   "dsh": {
     "bundle": {

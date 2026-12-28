@@ -154,6 +154,15 @@ export function apply(ctx) {
     let bpmHist = []; // { t, bpm }（仅 conf>=0.45 的快照）
     const BPM_HIST_MS = 12000;
     const BPM_HIST_MIN = 8; // 至少 8 个快照（约 4s）才出中位数
+    // Stage 17：换歌边界检测 —— 歌单连续播放（两首之间没有长时间静音）时，12s 中位数要拖 10–20s 才翻档；
+    // 检测到边界（≥1.2s 静音间隙 / BPM 持续跃迁）就清空中位数历史，并在换歌后的头 20s 用更短的稳定/冷却时间，3–6s 内切到新歌的舞种。
+    let songBoundaryAt = 0;
+    let jumpCand = null;      // { bpm, n, t0 } 持续跃迁候选
+    let lastTempoSilentAt = 0; // 上一个 inactive 节拍快照的时间
+    const SONG_BOUNDARY_WINDOW_MS = 20000;
+    const BOUNDARY_SILENCE_MS = 1200;
+    // Stage 17：用户在设置面板里选的舞种偏好（auto | hiphop | ballet），持久化到 DANCE_DIR/prefs.json
+    let stylePref = "auto";
     const danceSongRuntime = new Map(); // songId -> { hit, cooldownUntil }
     const tempoTracker = createTempoTracker({
       every: 15, // 30Hz 帧 → 每 0.5s 出一次节拍快照
@@ -165,10 +174,33 @@ export function apply(ctx) {
       try { snap = tempoTracker.push(frame); } catch (e) { return; }
       if (!snap) return;
       state.tempo = snap;
+      const t = Number(snap.at) || Date.now();
       if (snap.active && snap.conf >= 0.45 && snap.bpm > 0) {
-        const t = Number(snap.at) || Date.now();
+        // 边界 A：两次快照之间隔了 ≥1.2s 的安静（歌与歌之间的间隙 / 换播放器）→ 当作新歌
+        if (lastTempoSilentAt && t - lastTempoSilentAt >= BOUNDARY_SILENCE_MS) {
+          bpmHist = []; jumpCand = null; songBoundaryAt = t; pendingStyle = null;
+          log("song boundary: silent gap", Math.round(t - lastTempoSilentAt) + "ms");
+        }
+        // 边界 B：无缝连播 —— 连续 5 个快照（≈2.5s）都偏离旧中位数 >28% 且彼此一致（±12%）→ 当作新歌
+        const base = medianBpm();
+        if (base > 0) {
+          const off = Math.abs(snap.bpm - base) / base;
+          if (off > 0.28) {
+            if (!jumpCand || Math.abs(snap.bpm - jumpCand.bpm) / jumpCand.bpm > 0.12) jumpCand = { bpm: snap.bpm, n: 1, t0: t };
+            else { jumpCand.n += 1; jumpCand.bpm = (jumpCand.bpm * (jumpCand.n - 1) + snap.bpm) / jumpCand.n; }
+            if (jumpCand.n >= 5) {
+              log("song boundary: bpm jump", Math.round(base) + "->" + Math.round(jumpCand.bpm));
+              bpmHist = bpmHist.filter((x) => x.t >= jumpCand.t0); // 只留新歌的样本
+              songBoundaryAt = t; pendingStyle = null; jumpCand = null;
+            }
+          } else jumpCand = null;
+        }
         bpmHist.push({ t, bpm: snap.bpm });
         while (bpmHist.length && bpmHist[0].t < t - BPM_HIST_MS) bpmHist.shift();
+        lastTempoSilentAt = 0;
+      } else {
+        if (!lastTempoSilentAt) lastTempoSilentAt = t;
+        jumpCand = null;
       }
       broadcastEvent("tempo", snap);
     }
@@ -366,6 +398,27 @@ export function apply(ctx) {
     }
 
     // ---------- 1.6 歌 → 舞段：清单（dance.json）+ 指纹匹配 + 兜底轮换 ----------
+    /** 把清单里的一条舞段条目规整成运行时结构（文件必须存在，units 过滤并保留姿态向量）。 */
+    function makeDanceEntry(c, file, id) {
+      let v = 0; try { v = Math.floor(fs.statSync(file).mtimeMs); } catch {}
+      const units = Array.isArray(c.units) ? c.units
+        .filter((u) => u && Number(u.end) > Number(u.start))
+        .map((u) => {
+          const o = { start: Number(u.start), end: Number(u.end), energy: Number(u.energy) || 0 };
+          if (Array.isArray(u.p0) && u.p0.length) o.p0 = u.p0;
+          if (Array.isArray(u.p1) && u.p1.length) o.p1 = u.p1;
+          return o;
+        }) : [];
+      return {
+        id,
+        title: c.title || id,
+        opacity: Number(c.opacity) > 0 ? Number(c.opacity) : 0.16,
+        style: c.style ? String(c.style) : "",
+        file,
+        units,
+        url: "http://127.0.0.1:" + state.port + "/dance/" + encodeURIComponent(id) + "?v=" + v,
+      };
+    }
     function loadDances() {
       let manifest = { dances: [], songs: [] };
       try { manifest = JSON.parse(fs.readFileSync(path.join(DANCE_DIR, "dance.json"), "utf8")); } catch {}
@@ -376,26 +429,32 @@ export function apply(ctx) {
           if (!file || !fs.existsSync(file)) continue;
           const id = String(c.id || path.basename(file));
           let v = 0; try { v = Math.floor(fs.statSync(file).mtimeMs); } catch {}
-          const units = Array.isArray(c.units) ? c.units
-            .filter((u) => u && Number(u.end) > Number(u.start))
-            .map((u) => {
-              const o = { start: Number(u.start), end: Number(u.end), energy: Number(u.energy) || 0 };
-              if (Array.isArray(u.p0) && u.p0.length) o.p0 = u.p0;
-              if (Array.isArray(u.p1) && u.p1.length) o.p1 = u.p1;
-              return o;
-            }) : [];
-          list.push({
-            id,
-            title: c.title || id,
-            opacity: Number(c.opacity) > 0 ? Number(c.opacity) : 0.16,
-            style: c.style ? String(c.style) : "",
-            file,
-            units,
-            url: "http://127.0.0.1:" + state.port + "/dance/" + encodeURIComponent(id) + "?v=" + v,
-          });
+          list.push(makeDanceEntry(c, file, id));
         } catch (e) { log("dance 加载失败", c && c.id, e && e.message); }
       }
+      state.dancesBuiltin = 0;
+      // Stage 17：随插件分发的内置动作库（plugin/assets/dance/*.mp4 + manifest.json）——
+      // 新装用户不用手动跑 wcds-dance add，开箱就有全套 AI 真人舞段；用户自己登记的同 id 条目优先。
+      try {
+        const bManPath = path.join(PLUGIN_ROOT, "assets", "dance", "manifest.json");
+        if (fs.existsSync(bManPath)) {
+          const bMan = JSON.parse(fs.readFileSync(bManPath, "utf8"));
+          for (const b of bMan.dances || []) {
+            const id = String(b.id || "");
+            if (!id || list.find((x) => x.id === id)) continue;
+            const file = path.join(PLUGIN_ROOT, "assets", "dance", id + ".mp4");
+            if (!fs.existsSync(file)) continue;
+            list.push(makeDanceEntry(b, file, id));
+            state.dancesBuiltin += 1;
+          }
+        }
+      } catch (e) { log("内置舞段载入失败", e && e.message); }
       dances = list;
+      // 读取设置面板持久化的舞种偏好
+      try {
+        const pr = JSON.parse(fs.readFileSync(path.join(DANCE_DIR, "prefs.json"), "utf8"));
+        if (pr && (pr.stylePref === "auto" || pr.stylePref === "hiphop" || pr.stylePref === "ballet")) stylePref = pr.stylePref;
+      } catch {}
       const songsList = [];
       for (const s of manifest.songs || []) {
         try {
@@ -421,14 +480,16 @@ export function apply(ctx) {
       state.dances = dances.map((d) => ({ id: d.id, title: d.title, opacity: d.opacity, style: d.style, url: d.url, units: d.units }));
       state.danceSongs = danceSongs.map((s) => ({ id: s.id, title: s.title, dance: s.dance, threshold: s.threshold }));
       danceSongRuntime.clear();
-      activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false; pendingStyle = null; lastStyleSwitchAt = 0; bpmHist = [];
+      activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false; pendingStyle = null; lastStyleSwitchAt = 0; bpmHist = []; jumpCand = null; songBoundaryAt = 0; lastTempoSilentAt = 0;
       if (danceActive && !dances.find((d) => d.id === danceActive.dance)) clearDance("reload");
       log("dances loaded:", dances.map((d) => d.id).join(", ") || "(none)",
         "| songs:", danceSongs.map((s) => s.id + "->" + s.dance).join(", ") || "(none)", "from", DANCE_DIR);
     }
     /** 最近 12s 有效 BPM 快照的中位数（不足 ~4s 返回 0）。 */
     function medianBpm() {
-      if (bpmHist.length < BPM_HIST_MIN) return 0;
+      // 换歌后的头 20s 只需要 6 个快照（≈3s）就出中位数，切换更快
+      const inBoundary = songBoundaryAt && Date.now() - songBoundaryAt < SONG_BOUNDARY_WINDOW_MS;
+      if (bpmHist.length < (inBoundary ? 6 : BPM_HIST_MIN)) return 0;
       const arr = bpmHist.map((x) => x.bpm).sort((a, b) => a - b);
       return arr[arr.length >> 1];
     }
@@ -444,6 +505,27 @@ export function apply(ctx) {
       if (m <= 100) return "ballet";
       if (!curStyle) return m >= 110 ? "hiphop" : "ballet";
       return curStyle;
+    }
+    /** Stage 17：用户选了「只街舞 / 只芭蕾」就直接用它；auto 才按 BPM 中位数判档。 */
+    function wantStyle(curStyle) {
+      return stylePref !== "auto" ? stylePref : tempoStyle(curStyle);
+    }
+    function setStylePref(v) {
+      if (stylePref === v) return;
+      stylePref = v; pendingStyle = null;
+      try {
+        fs.mkdirSync(DANCE_DIR, { recursive: true });
+        fs.writeFileSync(path.join(DANCE_DIR, "prefs.json"), JSON.stringify({ stylePref: stylePref }, null, 2));
+      } catch {}
+      log("style pref ->", stylePref);
+      // 这是用户手动选的舞种（不是节拍推断），立即换到对应舞种，不用等 3.5s 稳定（客户端仍会等当前这支舞跳到片尾再溶接切入）
+      if (v !== "auto" && danceActive && !activeDanceSong) {
+        const cur = dances.find((d) => d.id === danceActive.dance);
+        if (cur && cur.style !== v) {
+          const clip = pickStyleDance(v, cur.id);
+          if (clip) { showDanceClip(clip.id, { songId: null, title: "", fallback: true }); lastStyleSwitchAt = Date.now(); }
+        }
+      }
     }
     /** 在带 style 的舞段里挑一段属于 style 的（多段时避开 prevId 轮换）；没有就返回 null。 */
     function pickStyleDance(style, prevId) {
@@ -462,7 +544,7 @@ export function apply(ctx) {
       if (danceDefault === "auto") {
         // 按舞种选：当前已放的是带 style 的舞段时以它的舞种作为滞回基准
         const prev = prevId ? dances.find((x) => x.id === prevId) : null;
-        const want = tempoStyle(prev && prev.style);
+        const want = wantStyle(prev && prev.style);
         const d = pickStyleDance(want, prevId);
         if (d) return d;
         // 舞种还没判定（BPM 未测准）：先保持上一段带 style 的舞段，等 BPM 测准后再切；没有才在带 style 的舞段里轮换
@@ -575,11 +657,12 @@ export function apply(ctx) {
           // Stage 14：新舞种要持续稳定 STYLE_SWITCH_STABLE_MS 且过了冷却才切（避免 BPM 抖动时来回换）；
           //           客户端收到新舞段后也会等当前动作单元跳完再在边界上换（不腰斩）
           const cur = danceActive ? dances.find((d) => d.id === danceActive.dance) : null;
-          const want = tempoStyle(cur && cur.style);
+          const want = wantStyle(cur && cur.style);
           if (want && (!cur || cur.style !== want)) {
             if (!pendingStyle || pendingStyle.style !== want) pendingStyle = { style: want, since: now };
-            const stable = now - pendingStyle.since >= STYLE_SWITCH_STABLE_MS;
-            const cool = now - lastStyleSwitchAt >= STYLE_SWITCH_COOLDOWN_MS;
+            const inBoundary = songBoundaryAt && now - songBoundaryAt < SONG_BOUNDARY_WINDOW_MS;
+            const stable = now - pendingStyle.since >= (inBoundary ? 2000 : STYLE_SWITCH_STABLE_MS);
+            const cool = now - lastStyleSwitchAt >= (inBoundary ? 2200 : STYLE_SWITCH_COOLDOWN_MS);
             if (stable && cool) {
               const clip = pickStyleDance(want, cur && cur.id);
               if (clip) {
@@ -594,7 +677,7 @@ export function apply(ctx) {
       } else {
         fallbackArmed = false;
         pendingStyle = null;
-        bpmHist = []; // 停歌 → 历史清空，下一首歌重新按其中位数判舞种
+        bpmHist = []; jumpCand = null; songBoundaryAt = 0; lastTempoSilentAt = 0; // 停歌 → 历史清空，下一首歌重新按其中位数判舞种
         clearDance("silence");
       }
     }
@@ -655,6 +738,9 @@ export function apply(ctx) {
         tempo: state.tempo,
         bpmMedian: medianBpm(),
         bpmHistN: bpmHist.length,
+        songBoundaryAgoMs: songBoundaryAt ? Date.now() - songBoundaryAt : null,
+        stylePref: stylePref,
+        builtinDances: state.dancesBuiltin || 0,
         dances: state.dances,
         danceSongs: state.danceSongs,
         dance: state.danceActive,
@@ -709,6 +795,8 @@ export function apply(ctx) {
           try { if (state.child && state.child.stdin.writable) state.child.stdin.write("source " + src + "\n"); } catch {}
         }
         if (url.searchParams.get("reload") === "1") { loadCues(); loadDances(); }
+        const styleArg = url.searchParams.get("style");
+        if (styleArg === "auto" || styleArg === "hiphop" || styleArg === "ballet") setStylePref(styleArg);
         const cueArg = url.searchParams.get("cue");
         if (cueArg === "stop") stopCue("manual");
         else if (cueArg) { const c = cues.find((x) => x.id === cueArg); if (c) startCue(c, 1); }
@@ -719,7 +807,7 @@ export function apply(ctx) {
           showDanceClip(danceArg, { songId: "manual", title: "手动", fallback: false });
         }
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-        res.end(JSON.stringify({ ok: true, desiredSource: state.desiredSource, cueActive: state.cueActive ? state.cueActive.id : null, dance: state.danceActive ? state.danceActive.dance : null }));
+        res.end(JSON.stringify({ ok: true, desiredSource: state.desiredSource, stylePref: stylePref, cueActive: state.cueActive ? state.cueActive.id : null, dance: state.danceActive ? state.danceActive.dance : null }));
         return;
       }
       if (url.pathname.startsWith("/video/")) {
