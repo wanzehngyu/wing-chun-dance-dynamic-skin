@@ -53,6 +53,12 @@ const CUE_STOP_MISS = 4;      // 连续 4 次掉分/静音（约 4s）才算停
 const CUE_STOP_DELTA = 0.12;  // 分数比阈值低这么多才记 miss
 const CUE_COOLDOWN_MS = 12000;
 const SECTION_COOLDOWN_MS = 1500; // 片段模式跳完/对齐丢失后的冷却：很短，旋律循环播放时下一遍开头能马上重新对上
+// Stage 20：音乐启停门控 —— 用「中高频频段电平」判音乐，而不是裸 rms（麦克风的空调/风扇/电流底噪全在低频，rms 一直 0.055 过不了旧门限）
+// bands[24..56) ≈ 320Hz–7kHz 均值：实测 mic 暂停底噪≈0.075、system 音乐≈0.55
+// 带滞回的门限：mic 静音底噪 p99≈0.085（12s 1.2s 窗均值 0.070–0.080），mic 收音乐≈0.15–0.23；system 静音≈0、音乐≈0.55
+const MUSIC_LEVEL_ON = { system: { on: 0.05, off: 0.03 }, mic: { on: 0.125, off: 0.10 } };
+const MUSIC_HOLD_MS = 1200;        // 活跃度掉下阈值持续这么久 → 判定暂停/静音，舞蹈淡出定格
+const DANCE_PAUSE_KEEP_MS = 10000; // 停乐后保留当前舞段 10s（恢复时继续），超过才彻底收掉
 
 function log(...args) {
   console.log("[wcds]", ...args);
@@ -148,7 +154,12 @@ export function apply(ctx) {
     let rotateIdx = 0;
     let styleRotateIdx = 0; // Stage 9：同舞种多段素材时的轮换指针
     let lastDanceId = null; // 上一段放过的舞（兜底轮换时避开它，保证换歌换舞步）
-    let lastLoudAt = 0;
+    let lastMusicActiveAt = 0; // Stage 20：最近一次「确实有音乐」的帧时间（按中高频频段活跃度，不看低频底噪）
+    let frameMusicActive = false;
+    let musicGate = false;     // 滞回状态：高于 on 才算有声，掉到 off 以下才算无声（避免音乐里的短暂轻音被当静音）
+    let dancePaused = false;   // 无声时舞蹈淡出定格（保留 danceActive / 编排状态），恢复即淡入
+    let dancePauseSince = 0;
+    let songEpoch = 0, sentSongEpoch = 0; // 新歌/静音恢复 → epoch+1 → 让客户端在单元边界重启编排（片头/新路线）
     // Stage 14：舞种换档的滞回（别被 BPM 抖动带着来回切）：新舞种要持续稳定一段时间才切，两次切换之间也有冷却
     let pendingStyle = null; // { style, since }
     let lastStyleSwitchAt = 0;
@@ -172,8 +183,8 @@ export function apply(ctx) {
     const danceSongRuntime = new Map(); // songId -> { hit, cooldownUntil }
     const tempoTracker = createTempoTracker({
       every: 15, // 30Hz 帧 → 每 0.5s 出一次节拍快照
-      // 静音门限和 helper 的 自动切源 规则一致：mic 源的底噪 ~0.033，要高一点才算真的有声音
-      isActive: (rms) => rms >= (state.source === "mic" ? 0.05 : 0.008),
+      // Stage 20：与音乐门控同源 —— 低频底噪不算「有声」，否则暂停时节拍跟踪仍 active，静音边界永远不会触发
+      isActive: () => frameMusicActive,
     });
     function tempoOnFrame(frame) {
       let snap = null;
@@ -186,6 +197,7 @@ export function apply(ctx) {
         if (lastTempoSilentAt && t - lastTempoSilentAt >= BOUNDARY_SILENCE_MS) {
           bpmHist = []; jumpCand = null; songBoundaryAt = t; pendingStyle = null;
           log("song boundary: silent gap", Math.round(t - lastTempoSilentAt) + "ms");
+          songEpoch += 1;
         }
         // 边界 B：无缝连播 —— 连续 5 个快照（≈2.5s）都偏离旧中位数 >28% 且彼此一致（±12%）→ 当作新歌
         const base = medianBpm();
@@ -198,6 +210,7 @@ export function apply(ctx) {
               log("song boundary: bpm jump", Math.round(base) + "->" + Math.round(jumpCand.bpm));
               bpmHist = bpmHist.filter((x) => x.t >= jumpCand.t0); // 只留新歌的样本
               songBoundaryAt = t; pendingStyle = null; jumpCand = null;
+              songEpoch += 1;
             }
           } else jumpCand = null;
         }
@@ -249,7 +262,15 @@ export function apply(ctx) {
           state.rms = typeof frame.rms === "number" ? frame.rms : 0;
           state.lastFrameAt = Date.now();
           state.restartCount = 0;
-          if (state.rms >= (state.source === "mic" ? 0.05 : 0.008)) lastLoudAt = Date.now();
+          // Stage 20：音乐活跃度 = bands[24..56)（≈320Hz–7kHz）均值；mic 的底噪/空调声集中在低频，不再被当成音乐在播
+          let mlv = 0;
+          if (frame.bands.length >= 56) { for (let bi = 24; bi < 56; bi++) mlv += frame.bands[bi]; mlv /= 32; }
+          state.musicLevel = Math.round(mlv * 1000) / 1000;
+          const mth = state.source === "mic" ? MUSIC_LEVEL_ON.mic : MUSIC_LEVEL_ON.system;
+          if (!musicGate && mlv >= mth.on) musicGate = true;
+          else if (musicGate && mlv < mth.off) musicGate = false;
+          frameMusicActive = musicGate;
+          if (frameMusicActive) lastMusicActiveAt = Date.now();
           broadcast(line);
           matchOnFrame(frame);
           tempoOnFrame(frame);
@@ -588,6 +609,7 @@ export function apply(ctx) {
         mode: d.mode || "",
         alignSec: typeof d.alignSec === "number" ? d.alignSec : null,
         durSec: d.durSec || 0,
+        paused: typeof d.paused === "boolean" ? d.paused : dancePaused,
       };
     }
     function showDanceClip(danceId, meta) {
@@ -699,7 +721,37 @@ export function apply(ctx) {
         }
       }
 
-      const musicOn = !stalled && now - lastLoudAt < 4500;
+      const musicOn = !stalled && now - lastMusicActiveAt < MUSIC_HOLD_MS;
+      // Stage 20：没音乐（暂停/静音/采集停摆）→ 舞蹈淡出定格并保留状态；长时间没音乐才彻底收掉
+      if (!musicOn) {
+        if (danceActive && !dancePaused) {
+          dancePaused = true; dancePauseSince = now;
+          broadcastEvent("dance", { type: "pause" });
+          log("dance PAUSE (no music)");
+        }
+        if (dancePaused && now - dancePauseSince >= DANCE_PAUSE_KEEP_MS) {
+          dancePaused = false; fallbackArmed = false; pendingStyle = null;
+          bpmHist = []; jumpCand = null; songBoundaryAt = 0; lastTempoSilentAt = 0;
+          clearDance("silence-long");
+        }
+        return;
+      }
+      // 音乐回来：若静音已构成新歌边界（songEpoch 变了，暂停/切歌几乎都会）→ 直接带 restart 淡入（片头/新路线）；否则续播
+      if (dancePaused) {
+        dancePaused = false;
+        if (danceActive) {
+          const restart = songEpoch !== sentSongEpoch;
+          sentSongEpoch = songEpoch;
+          broadcastEvent("dance", { type: "resume", restart });
+          log("dance RESUME" + (restart ? " (restart)" : ""));
+        }
+      }
+      // 持续播放中换了歌（BPM 跃迁的无缝连播 / 静音恢复前的边界）→ 单元边界重启编排
+      if (danceActive && songEpoch !== sentSongEpoch) {
+        sentSongEpoch = songEpoch;
+        broadcastEvent("dance", { type: "restart" });
+        log("dance RESTART (song boundary)");
+      }
       if (activeDanceSong) {
         fallbackArmed = false;
         const same = danceActive && danceActive.dance === activeDanceSong.dance && danceActive.songId === activeDanceSong.id;
@@ -797,6 +849,8 @@ export function apply(ctx) {
         source: state.source,
         desiredSource: state.desiredSource,
         rms: state.rms,
+        musicLevel: state.musicLevel || 0,
+        musicActive: frameMusicActive,
         lastFrameAt: state.lastFrameAt,
         port: state.port,
         cues: cues.length,
@@ -810,9 +864,8 @@ export function apply(ctx) {
         builtinDances: state.dancesBuiltin || 0,
         dances: state.dances,
         danceSongs: state.danceSongs,
-        dance: state.danceActive,
+        dance: state.danceActive ? Object.assign({}, state.danceActive, { paused: dancePaused }) : null,
         danceSongScores: state.danceSongScores || {},
-        danceSongPos: state.danceSongPos || {},
         danceSongPos: danceSongLastPos || {},
         danceSongAlign: activeDanceSongAlign || 0,
       });

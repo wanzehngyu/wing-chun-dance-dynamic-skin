@@ -79,6 +79,7 @@ window.__ModuleLoader__.load({
       danceBaseOpacity: 0.16,
       danceFadeTimer: 0,
       dancePlayTryAt: 0,
+      dancePaused: false,  // Stage 20：宿主判定音乐暂停/静音 → 舞蹈淡出定格（保留状态），音乐回来再淡入
       danceSeq: null,      // 动作单元编排状态：{ clipId, units, tier, lastUnit, prevUnit, idx, unit, rate, flip, pending }
       opacityOverride: 0,  // Stage 17：设置面板里调的舞蹈透明度（0 = 用素材自带 0.15；否则 0.05–0.30 覆盖）
       stylePref: "auto",   // Stage 17：设置面板里的舞种模式 auto | hiphop | ballet | yongchun（天下第一好 Dancing Only；和宿主 /ctl?style= 同步）
@@ -232,6 +233,8 @@ window.__ModuleLoader__.load({
                 try { localStorage.setItem("wcds_stylePref", j.stylePref); } catch (e) {}
               }
               if (j && j.tempo && j.tempo.bpm > 0) S.tempo = j.tempo;
+              // Stage 20：页面刷新/重连时若宿主正处于「音乐静音 → 舞蹈定格」状态，先不显示，等 resume 再淡入
+              S.dancePaused = !!(j && j.dance && j.dance.paused);
               S.danceCurrent = (j && j.dance && j.dance.url) ? {
                 id: j.dance.dance, title: j.dance.title, url: j.dance.url, opacity: j.dance.opacity,
                 units: j.dance.units || [], style: j.dance.style || "",
@@ -279,13 +282,32 @@ window.__ModuleLoader__.load({
           if (d.type === "play" && d.url) {
             d._recvAt = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
             S.danceCurrent = d;
+            S.dancePaused = !!d.paused; // Stage 20：停乐期间宿主换的舞段先记下，等 music 回来 resume 再显示
             if (d.songId && d.songId !== "manual") {
               setStatus("🎵 识别到《" + (d.songTitle || d.songId) + "》→ 背景舞步换成「" + (d.title || d.id) + "」");
             } else if (d.fallback && d.style) {
               setStatus("🥁 按歌曲节拍分档 → 背景舞步换成「" + (d.title || d.id) + "」");
             }
+          } else if (d.type === "pause") {
+            // Stage 20：音乐暂停/静音 → 淡出并定格在当前帧（保留 danceCurrent 与编排进度），不再往下跳
+            S.dancePaused = true;
+            hideDance();
+            bump();
+            return;
+          } else if (d.type === "resume") {
+            // 音乐回来：淡入。restart（暂停恢复/切歌，静音已构成新边界）→ 单片段回片头、多片段换新路线
+            S.dancePaused = false;
+            if (!S.danceCurrent) return;
+            if (d.restart) restartDanceNow(); else syncDance();
+            bump();
+            return;
+          } else if (d.type === "restart") {
+            // 连续播放中换歌（BPM 跃迁）：不腰斩当前单元，预载新起点，当前单元跳完在边界上换
+            restartDanceAtBoundary();
+            return;
           } else if (d.type === "stop") {
             S.danceCurrent = null;
+            S.dancePaused = false;
           }
           syncDance();
         });
@@ -301,6 +323,7 @@ window.__ModuleLoader__.load({
       S.cue = null; S.cueId = null;
       S.tempo = null;
       S.danceCurrent = null;
+      S.dancePaused = false;
       S.danceSeq = null;
       syncDance();
       hideDance();
@@ -475,13 +498,68 @@ window.__ModuleLoader__.load({
       else if (tier === "low") pick = all.filter(function (i) { return units[i].energy <= 0.6; });
       return pick.length >= 2 ? pick : all;
     }
+    /** 单片段池里物理位置最靠前的单元（片头）。 */
+    function firstUnitOf(seq) {
+      var k = -1;
+      for (var i = 0; i < seq.units.length; i++) if (k < 0 || (seq.units[i].start || 0) < (seq.units[k].start || 0)) k = i;
+      return k;
+    }
+    /** 给编排状态打上「换歌/暂停恢复后重开」标记：清掉最近片段与上上段；多片段池换新的随机种子（新路线）。 */
+    function resetSeqForNewSong(seq) {
+      seq.forceRestart = true;
+      seq.recentClips = []; seq.prevUnit = -1;
+      if (!seq.singleClip) seq.rand = mulberry32(strHash(String(seq.seed) + "|again" + Date.now() + "|" + Math.floor(Math.random() * 1e6)));
+    }
+    /** 静音恢复/切歌后立刻重新起跳：单片段（天下第一好 Dancing Only）回片头；多片段立刻换到新路线。 */
+    function restartDanceNow() {
+      var d = S.danceCurrent, seq = S.danceSeq, v = S.danceEl;
+      if (!d || !d.url || !S.rigOn || !S.skinOn) { syncDance(); return; }
+      if (!seq || !seq.units || !seq.units.length || !v || v.readyState < 2 || d.mode === "section") { syncDance(); return; }
+      S.danceVisible = true;
+      resetSeqForNewSong(seq);
+      if (seq.singleClip) {
+        // 单支舞：回片头单元（同片段元素直接 seek 回 0 起播；此时画面正在淡入，没有硬切感）
+        var k0 = firstUnitOf(seq);
+        if (k0 >= 0) {
+          var u0 = seq.units[k0];
+          applyDanceUnit(k0, false, beatRate(u0.end - u0.start));
+          prepBack(seq);
+          return;
+        }
+      }
+      // 多片段：立刻按 forceRestart 换到新路线（跨片段走后台预载溶接，不空白）
+      seq.next = null;
+      advanceDanceUnit(false);
+    }
+    /** 连续播放中检测到换歌（BPM 跃迁）：不腰斩当前单元，只把预载的下一单元换成新歌起点，等当前单元跳完在边界接上。 */
+    function restartDanceAtBoundary() {
+      var seq = S.danceSeq;
+      if (!seq || !seq.units || !seq.units.length) return;
+      resetSeqForNewSong(seq);
+      if (seq.next && seq.next.kind !== "switch") { seq.next = null; prepBack(seq); }
+    }
     /** 给「当前结束姿态」挑最搭的下一段（含镜像判断）。返回 { idx, flip }；随机量来自该歌专属 rand。 */
     function pickNextUnit(seq) {
       var units = seq.units;
       var curU = (seq.idx >= 0 && units[seq.idx]) ? units[seq.idx] : null;
       var curClip = seq.playingClip || seq.clipId;
+      // Stage 19.4：单片段池（如「天下第一好 Dancing Only」）→ 整支舞从片头顺着跳到片尾、再回片头循环（不按姿态乱跳单元）
+      var clipKinds = {};
+      for (var sck = 0; sck < units.length; sck++) { clipKinds[units[sck].clipId || seq.clipId] = 1; }
+      var clipN = 0; for (var sck2 in clipKinds) clipN++;
+      var singleClip = clipN === 1;
+      var firstIdx = firstUnitOf(seq);
+      // Stage 20：换歌 / 暂停恢复 → 重开：单片段直接回片头；多片段跳过物理连续，落到下面重挑（会换到别的片段）
+      var forceRestart = !!seq.forceRestart;
+      if (forceRestart) {
+        seq.forceRestart = false;
+        if (singleClip && firstIdx >= 0) {
+          S.dancePickDebug = { t: Date.now(), curClip: curClip, path: "restart", idx: firstIdx, clip: curClip, poolN: units.length };
+          return { idx: firstIdx, flip: false };
+        }
+      }
       // Stage 16：同一片段里「物理相连」的下一段动作 → 无条件顺着跳（不受 tempo 能量档过滤、不做姿态挑选，动作零中断），把一支舞顺着跳到片尾
-      if (curU && curU.end != null) {
+      if (!forceRestart && curU && curU.end != null) {
         var ce = curU.end;
         for (var q = 0; q < units.length; q++) {
           var uq = units[q];
@@ -491,16 +569,7 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      // Stage 19.4：单片段池（如「天下第一好 Dancing Only」）→ 整支舞从片头顺着跳到片尾、再回片头循环（不按姿态乱跳单元）
-      var clipKinds = {};
-      for (var sck = 0; sck < units.length; sck++) { clipKinds[units[sck].clipId || seq.clipId] = 1; }
-      var clipN = 0; for (var sck2 in clipKinds) clipN++;
-      var singleClip = clipN === 1;
       if (singleClip) {
-        var firstIdx = -1;
-        for (var fk = 0; fk < units.length; fk++) {
-          if (firstIdx < 0 || (units[fk].start || 0) < (units[firstIdx].start || 0)) firstIdx = fk;
-        }
         if (firstIdx >= 0) {
           S.dancePickDebug = { t: Date.now(), curClip: curClip, path: "loop", idx: firstIdx, clip: curClip, poolN: units.length };
           return { idx: firstIdx, flip: !!seq.flip };
@@ -596,6 +665,7 @@ window.__ModuleLoader__.load({
         clipId: d.id, clipUrl: d.url, style: d.style || "", units: pool, tier: null, lastUnit: -1, prevUnit: -1, idx: -1, unit: null,
         rate: 1, flip: false, pending: null, loading: false,
         playingClip: d.id, srcPending: false, seed: seedKey, rand: mulberry32(strHash(seedKey)), poolClips: poolClips, switches: 0,
+        singleClip: poolClips.length === 1, forceRestart: false,
         next: null, prepTok: 0, slow: 0
       };
     }
@@ -867,7 +937,7 @@ window.__ModuleLoader__.load({
     function danceTick() {
       var v = S.danceEl;
       if (!v) return;
-      var dTarget = (S.danceVisible && S.skinOn) ? S.danceBaseOpacity : 0;
+      var dTarget = (S.danceVisible && S.skinOn && S.rigOn) ? S.danceBaseOpacity : 0;
       var step = S._tickByTimer ? 0.35 : 0.12; // 后台定时器频率低，每 tick 多走一点，淡入淡出耗时仍≈0.5s
       S.danceOpacity += (dTarget - S.danceOpacity) * step;
       if (Math.abs(dTarget - S.danceOpacity) < 0.004) S.danceOpacity = dTarget;
@@ -954,7 +1024,7 @@ window.__ModuleLoader__.load({
 
     function syncDance() {
       var d = S.danceCurrent;
-      var want = !!(d && d.url && S.skinOn && !S.cue);
+      var want = !!(d && d.url && S.skinOn && S.rigOn && !S.cue && !S.dancePaused); // Stage 20：🎵频谱 控整层、🕺舞蹈 也控视频舞段（关闭=隐藏视频舞）
       if (!want) { S.dancePendingSwitch = null; hideDance(); return; }
       var v = ensureDanceVideo();
       S.danceBaseOpacity = danceBaseOpacity(d);
@@ -1522,7 +1592,7 @@ window.__ModuleLoader__.load({
             className: "wcds-btn",
             type: "button",
             title: "程序化双人卡通骨骼舞：随节拍自动切动作（≥120BPM 街舞 / ≤100BPM 芭蕾）",
-            onClick: function () { S.rigOn = !S.rigOn; bump(); }
+            onClick: function () { S.rigOn = !S.rigOn; syncDance(); bump(); }
           }, S.rigOn ? "🕺 舞蹈：开" : "🕺 舞蹈：关"),
           fallbackBtn,
           h("button", {
