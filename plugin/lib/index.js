@@ -165,6 +165,7 @@ export function apply(ctx) {
     let musicLevelSmooth = 0;  // Stage 22：musicLevel 的 EMA 平滑值（门控只看它）
     let musicLastFrameAt = 0;
     let musicGateRiseAt = 0, musicGateFallAt = 0; // 去抖计时：过 on 门限 / 掉 off 门限的起始时刻
+    let musicGateLowSince = 0; // Stage 22.1：gate 开着但平滑电平持续低于 on 门限的起始时刻（≥4.5s → 认为其实是环境噪声在抬升）
     let musicNoiseFloor = 0;   // 自适应底噪（mic）：静音时学到的环境底噪，门限跟着抬高，但底噪低时对轻音乐更宽容
     let dancePaused = false;   // 无声时舞蹈淡出定格（保留 danceActive / 编排状态），恢复即淡入
     let dancePauseSince = 0;
@@ -283,15 +284,29 @@ export function apply(ctx) {
           musicLevelSmooth = musicLevelSmooth > 0 ? musicLevelSmooth + (mlv - musicLevelSmooth) * smA : mlv;
           const isMicSrc = state.source === "mic";
           const baseTh = isMicSrc ? MUSIC_LEVEL_ON.mic : MUSIC_LEVEL_ON.system;
-          if (!isMicSrc) musicNoiseFloor = 0; // system tap 静音时电平≈0，不需要自适应底噪
-          else if (!musicGate) {
-            // 只在校验为「无声」时缓慢学习环境底噪（快降慢升，夹在 0.01–0.10）
-            const tgt = Math.min(musicLevelSmooth, musicNoiseFloor > 0 ? musicNoiseFloor + 0.004 : musicLevelSmooth);
-            musicNoiseFloor = musicNoiseFloor > 0 ? musicNoiseFloor + (tgt - musicNoiseFloor) * 0.04 : musicLevelSmooth;
-            musicNoiseFloor = Math.max(0.01, Math.min(0.10, musicNoiseFloor));
-          }
           const onTh = Math.max(baseTh.on, isMicSrc ? musicNoiseFloor + 0.045 : 0);
           const offTh = Math.max(baseTh.off, isMicSrc ? musicNoiseFloor + 0.022 : 0);
+          // Stage 22.1：切到 system 源时不再把 mic 底噪清零（auto 模式在「系统外放/手机外放」之间会来回切，
+          // 清零会让刚切回 mic 时门限骤降、环境噪声误当音乐；只在 mic 源时学习/使用底噪）
+          if (isMicSrc) {
+            // 底噪学习（夹在 0.01–0.10）：
+            //   ① gate 关着（无声）→ 正常学（快降慢升）；
+            //   ② gate 开着但平滑电平连续 ≥4.5s 都低于 on 门限 → 说明这个「音乐」其实只是环境噪声抬起来了（否则早该是歌曲轻声段被 hold 住），
+            //      也慢慢把底噪抬上去 → off 门限随之抬过平滑电平 → 门控能正常关掉，不会卡在「噪声当音乐」；
+            //      真实歌曲整体高于 on 门限时会不断清零 musicGateLowSince，不会被误学。
+            let learn = 0;
+            if (!musicGate) { musicGateLowSince = 0; learn = 0.04; }
+            else if (musicLevelSmooth >= onTh) musicGateLowSince = 0;
+            else {
+              if (!musicGateLowSince) musicGateLowSince = nowF;
+              if (nowF - musicGateLowSince >= 4500) learn = 0.02;
+            }
+            if (learn > 0) {
+              const tgt = Math.min(musicLevelSmooth, musicNoiseFloor > 0 ? musicNoiseFloor + 0.004 : musicLevelSmooth);
+              musicNoiseFloor = musicNoiseFloor > 0 ? musicNoiseFloor + (tgt - musicNoiseFloor) * learn : musicLevelSmooth;
+              musicNoiseFloor = Math.max(0.01, Math.min(0.10, musicNoiseFloor));
+            }
+          }
           if (!musicGate) {
             if (musicLevelSmooth >= onTh) {
               if (!musicGateRiseAt) musicGateRiseAt = nowF;
@@ -885,6 +900,8 @@ export function apply(ctx) {
         rms: state.rms,
         musicLevel: state.musicLevel || 0,
         musicActive: frameMusicActive,
+        musicSmooth: Math.round(musicLevelSmooth * 1000) / 1000,
+        musicNoiseFloor: Math.round(musicNoiseFloor * 1000) / 1000,
         lastFrameAt: state.lastFrameAt,
         port: state.port,
         cues: cues.length,

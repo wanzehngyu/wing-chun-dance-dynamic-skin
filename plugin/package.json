@@ -1,6 +1,6 @@
 {
   "name": "wing-chun-dance-dynamic-skin",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "Wing Chun Dance Dynamic Skin — audio-reactive dynamic skin for DeepSeek Harness (dsh): full-screen spectrum + beat-aligned AI dance background, with built-in hiphop & ballet move libraries.",
   "type": "module",
   "license": "MIT",

@@ -148,9 +148,15 @@ final class Emitter {
         if mode == "mic" {
             src = "mic"; bands = micBands; rms = micRms
         } else if mode == "auto" {
-            // 系统输出安静、而麦克风有明显声音 -> 认为是“手机外放”
-            // 阈值留够余量：麦克风环境噪声底噪常见 0.01~0.03，手机外放要明显更响才切过去
-            if sysRms < 0.004 && micRms > 0.05 { src = "mic"; bands = micBands; rms = micRms }
+            // Stage 22.1：按「中高频段电平」判定自动切源，不再用极低的 sysRms<0.004。
+            // 旧条件只要系统有零点几毫秒的提示音/残留，就会一直停在 system 源，导致停乐后宿主拿不到麦克风底噪、门控迟迟不关。
+            var sysLvl: Float = 0, micLvl: Float = 0
+            if sysBands.count >= 56 && micBands.count >= 56 {
+                for i in 24..<56 { sysLvl += sysBands[i]; micLvl += micBands[i] }
+                sysLvl /= 32; micLvl /= 32
+            }
+            // 系统输出确实在放音乐（rms 或段电平明显）→ system；否则系统只是零碎提示音/静音，而麦克风有明确声音 → mic
+            if (sysRms < 0.02 || sysLvl < 0.06) && micLvl > 0.075 { src = "mic"; bands = micBands; rms = micRms }
         }
         lock.unlock()
 

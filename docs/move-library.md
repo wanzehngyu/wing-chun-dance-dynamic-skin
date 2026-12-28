@@ -357,3 +357,11 @@
 - **实测**（重启 Harness 后 · 页面 200ms 状态/SSE 日志）：
   - 低音量 `-v 0.25`：16s 连续播放 **0 次 pause**，yongchun idx0→10 / t 0→19.9s 连续；停乐约 4s 后 pause 淡出；恢复 `resume restart` 后 idx0→4 / t 0→7.8s 连续（无 1.46s 双重启）；再次停乐按预期 pause。
   - 正常音量街舞：24s 内仅起播 1 次 `restart`（静音边界），无 pause/resume 抖动；单元 2~2.4s 节奏轮换（idx37→38→39→46→47→48→49→50→40→41→42→43→44）；停乐约 4s 后 pause。
+
+
+## 9. Stage 22.1：修 Stage 22 残留「静音时门控关不掉」（2026-12-28）
+
+- **现象**：Stage 22 验证结束后静音 8s，宿主 `/status` 仍 `musicActive=True, lv≈0.104`（舞蹈一直跳）；正常外放后停乐要 6~7s 门控才关。
+- **根因**：(a) helper `auto` 源旧条件 `sysRms < 0.004 && micRms > 0.05` 才用 mic；系统输出一有残留/提示音就停在 `system`（门限 on/off=0.05/0.03，静音环境 mic 的 0.09~0.10 永远过不了关）；(b) 宿主任何非 mic 帧把 `musicNoiseFloor` 清零，auto 在 system/mic 间来回切时门限骤降；(c) 若环境底噪抬升、门控卡在 ON，底噪只在 gate 关闭时学习 → 死锁。
+- **改动**：swift `auto` 改按段电平（320Hz–7kHz）切源：`(sysRms < 0.02 || sysLvl < 0.06) && micLvl > 0.075 → mic`；宿主切 system 不再清底噪；新增 `musicGateLowSince`：gate 开但平滑电平连续 ≥4.5s 低于 on 门限 → 以 0.02/帧慢学底噪，让 off 门限最终抬过噪声电平；`/status` 增 `musicSmooth / musicNoiseFloor`。
+- **实测**：正常音量外放：起播 0.7s 门控开，天下第一好 idx0→10 / t 0→20.4s 连续播满 0 次 pause；停乐 2.2s 门控关、3.4s 客户端 pause；恢复 resume restart 从 idx0 连播 14s；再停 11s 后 stop 收掉。街舞 16s：1 次起播 restart，无 pause，停乐 4.4s pause。静音时 `musicActive=False` 稳定。
