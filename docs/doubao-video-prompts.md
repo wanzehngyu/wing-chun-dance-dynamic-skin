@@ -92,12 +92,14 @@
 | 芭蕾 A | `duo-ballet`（行礼 / port de bras / relevé 转 / arabesque / 高举） | ✅ 5 units |
 | 芭蕾 B | `duo-ballet-b`（plié / tendu / jeté / rond de jambe / développé / grand battement） | ✅ 5 units |
 | 芭蕾 C | `duo-ballet-c`（Chassé / Glissade / Pas de bourrée / Échappé，豆包 Seedance 2.0 出） | ✅ 5 units |
+| 街舞 E | `duo-hiphop-e`（C-Walk / 6-step / Baby Freeze / 起身转身，豆包 Seedance 2.0 Mini 出） | ✅ 5 units |
+| 芭蕾 D | `duo-ballet-d`（Pirouette / Chaînés / Piqué arabesque / Grand jeté，豆包 Seedance 2.0 Mini 出） | ✅ 5 units |
+| 芭蕾 E | `duo-ballet-e`（Cambré / Penché / Pas de chat / Révérence，豆包 Seedance 2.0 Mini 出） | ✅ 6 units |
 
-## 剩余待做（2026-12-27 当日 3 次视频生成后，网页版提示「今日视频生成免费额度已用完」，剩 3 段明日再做）
+## 剩余待做
 
-- 芭蕾 D（旋转 + 大跳）
-- 街舞 E（下地/旋转，可选）
-- 芭蕾 E（表演/谢幕，可选）
+- 街舞 A–E、芭蕾 A–E **全部 10 段已生成入池**（2026-12-28 完成；hiphop 池 5 片段 / 25 units，ballet 池 5 片段 / 26 units）
+- 新舞种（K-pop / 民族舞 / 伦巴）等以后想扩时再做
 
 ## 排期建议（按性价比）
 
