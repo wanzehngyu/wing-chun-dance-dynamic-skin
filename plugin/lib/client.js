@@ -81,7 +81,7 @@ window.__ModuleLoader__.load({
       dancePlayTryAt: 0,
       danceSeq: null,      // 动作单元编排状态：{ clipId, units, tier, lastUnit, prevUnit, idx, unit, rate, flip, pending }
       opacityOverride: 0,  // Stage 17：设置面板里调的舞蹈透明度（0 = 用素材自带 0.15；否则 0.05–0.30 覆盖）
-      stylePref: "auto",   // Stage 17：设置面板里的舞种模式 auto | hiphop | ballet（和宿主 /ctl?style= 同步）
+      stylePref: "auto",   // Stage 17：设置面板里的舞种模式 auto | hiphop | ballet | yongchun（天下第一好 Dancing Only；和宿主 /ctl?style= 同步）
       showSettings: false, // 设置面板是否展开
       danceTicker: 0,      // 后台定时器（rAF 停摆时接管跳舞层淡入淡出/换段）
       lastPaintAt: 0,      // 上次 rAF paint 的时间戳
@@ -227,7 +227,7 @@ window.__ModuleLoader__.load({
                 bump();
               }
               S.dances = (j && Array.isArray(j.dances)) ? j.dances : [];
-              if (j && (j.stylePref === "auto" || j.stylePref === "hiphop" || j.stylePref === "ballet") && j.stylePref !== S.stylePref) {
+              if (j && (j.stylePref === "auto" || j.stylePref === "hiphop" || j.stylePref === "ballet" || j.stylePref === "yongchun") && j.stylePref !== S.stylePref) {
                 S.stylePref = j.stylePref;
                 try { localStorage.setItem("wcds_stylePref", j.stylePref); } catch (e) {}
               }
@@ -447,8 +447,10 @@ window.__ModuleLoader__.load({
         for (var a = 0; a < list.length; a++) {
           var x = list[a];
           if (!x.units || x.units.length < 2) continue;
-          // Stage 19：同舞种片段组成主池；带 reuse:true 的「通用复用片段」（如咏春 21s 编舞）也并进来 → 放别的歌时也能轮到它
-          if (x.style !== d.style && !(x.reuse && x.id !== d.id)) continue;
+          // Stage 19：同舞种片段组成主池；带 reuse:true 的「通用复用片段」也并进来 → 放别的歌时也能轮到它
+          // Stage 19.4：舞蹈选项「天下第一好 Dancing Only」(style=yongchun) 是独立单片段池，不并入其他舞种、也不接受其他片段的复用
+          if (d.style === "yongchun") { if (x.style !== "yongchun") continue; }
+          else if (x.style !== d.style && !(x.reuse && x.id !== d.id)) continue;
           for (var b = 0; b < x.units.length; b++) {
             var u = x.units[b];
             out.push({ start: u.start, end: u.end, energy: u.energy || 0, p0: u.p0, p1: u.p1, clipId: x.id, url: x.url, title: x.title || x.id, idx: b });
@@ -487,6 +489,21 @@ window.__ModuleLoader__.load({
             S.dancePickDebug = { t: Date.now(), curClip: curClip, path: "contig", idx: q, clip: uq.clipId || seq.clipId, poolN: units.length };
             return { idx: q, flip: !!seq.flip };
           }
+        }
+      }
+      // Stage 19.4：单片段池（如「天下第一好 Dancing Only」）→ 整支舞从片头顺着跳到片尾、再回片头循环（不按姿态乱跳单元）
+      var clipKinds = {};
+      for (var sck = 0; sck < units.length; sck++) { clipKinds[units[sck].clipId || seq.clipId] = 1; }
+      var clipN = 0; for (var sck2 in clipKinds) clipN++;
+      var singleClip = clipN === 1;
+      if (singleClip) {
+        var firstIdx = -1;
+        for (var fk = 0; fk < units.length; fk++) {
+          if (firstIdx < 0 || (units[fk].start || 0) < (units[firstIdx].start || 0)) firstIdx = fk;
+        }
+        if (firstIdx >= 0) {
+          S.dancePickDebug = { t: Date.now(), curClip: curClip, path: "loop", idx: firstIdx, clip: curClip, poolN: units.length };
+          return { idx: firstIdx, flip: !!seq.flip };
         }
       }
       var pool = tierPool(units, seq.tier);
@@ -1005,11 +1022,11 @@ window.__ModuleLoader__.load({
       bump();
     }
     function setStylePref(v) {
-      if (v !== "auto" && v !== "hiphop" && v !== "ballet") v = "auto";
+      if (v !== "auto" && v !== "hiphop" && v !== "ballet" && v !== "yongchun") v = "auto";
       S.stylePref = v;
       try { localStorage.setItem("wcds_stylePref", v); } catch (e) {}
       try { fetch(NATIVE_BASE + "/ctl?style=" + encodeURIComponent(v)).catch(function () {}); } catch (e) {}
-      setStatus("舞种模式：" + (v === "auto" ? "自动（按歌曲节奏分档）" : v === "hiphop" ? "只跳街舞" : "只跳芭蕾"));
+      setStatus("舞种模式：" + (v === "auto" ? "自动（按歌曲节奏分档）" : v === "hiphop" ? "只跳街舞" : v === "ballet" ? "只跳芭蕾" : "只跳天下第一好（Dancing Only）"));
       bump();
     }
     function loadPrefs() {
@@ -1017,7 +1034,7 @@ window.__ModuleLoader__.load({
         var op = Number(localStorage.getItem("wcds_opacity") || 0);
         if (op >= 0.05 && op <= 0.30) S.opacityOverride = Math.round(op * 100) / 100;
         var sp = localStorage.getItem("wcds_stylePref");
-        if (sp === "auto" || sp === "hiphop" || sp === "ballet") S.stylePref = sp;
+        if (sp === "auto" || sp === "hiphop" || sp === "ballet" || sp === "yongchun") S.stylePref = sp;
       } catch (e) {}
     }
 
@@ -1487,7 +1504,8 @@ window.__ModuleLoader__.load({
           h("select", { value: S.stylePref, "aria-label": "舞种模式", onChange: function (e) { setStylePref(e.target.value); } },
             h("option", { value: "auto" }, "自动（按歌曲节奏分档）"),
             h("option", { value: "hiphop" }, "只跳街舞"),
-            h("option", { value: "ballet" }, "只跳芭蕾")
+            h("option", { value: "ballet" }, "只跳芭蕾"),
+            h("option", { value: "yongchun" }, "天下第一好 Dancing Only")
           )
         )
       ) : null;

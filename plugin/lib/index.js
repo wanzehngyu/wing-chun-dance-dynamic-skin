@@ -462,7 +462,7 @@ export function apply(ctx) {
       // 读取设置面板持久化的舞种偏好
       try {
         const pr = JSON.parse(fs.readFileSync(path.join(DANCE_DIR, "prefs.json"), "utf8"));
-        if (pr && (pr.stylePref === "auto" || pr.stylePref === "hiphop" || pr.stylePref === "ballet")) stylePref = pr.stylePref;
+        if (pr && (pr.stylePref === "auto" || pr.stylePref === "hiphop" || pr.stylePref === "ballet" || pr.stylePref === "yongchun")) stylePref = pr.stylePref;
       } catch {}
       const songsList = [];
       for (const s of manifest.songs || []) {
@@ -518,11 +518,12 @@ export function apply(ctx) {
       if (!curStyle) return m >= 110 ? "hiphop" : "ballet";
       return curStyle;
     }
-    /** Stage 17：用户选了「只街舞 / 只芭蕾」就直接用它；auto 才按 BPM 中位数判档。 */
+    /** Stage 17/19.4：用户选了「只街舞 / 只芭蕾 / 只跳天下第一好(yongchun)」就直接用它；auto 才按 BPM 中位数判档。 */
     function wantStyle(curStyle) {
       return stylePref !== "auto" ? stylePref : tempoStyle(curStyle);
     }
     function setStylePref(v) {
+      if (v !== "auto" && v !== "hiphop" && v !== "ballet" && v !== "yongchun") return;
       if (stylePref === v) return;
       stylePref = v; pendingStyle = null;
       try {
@@ -865,7 +866,7 @@ export function apply(ctx) {
         }
         if (url.searchParams.get("reload") === "1") { loadCues(); loadDances(); }
         const styleArg = url.searchParams.get("style");
-        if (styleArg === "auto" || styleArg === "hiphop" || styleArg === "ballet") setStylePref(styleArg);
+        if (styleArg === "auto" || styleArg === "hiphop" || styleArg === "ballet" || styleArg === "yongchun") setStylePref(styleArg);
         const cueArg = url.searchParams.get("cue");
         if (cueArg === "stop") stopCue("manual");
         else if (cueArg) { const c = cues.find((x) => x.id === cueArg); if (c) startCue(c, 1); }

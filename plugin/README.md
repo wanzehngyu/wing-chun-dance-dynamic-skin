@@ -40,7 +40,7 @@ dsh web
 
 ## 内置动作库（Stage 17；Stage 18 扩容）
 
-- `assets/dance/*.mp4` + `assets/dance/manifest.json` 随插件分发：街舞 10 段（A–J，51 动作单元）+ 芭蕾 10 段（A–J，51 动作单元），外加 1 段「我俩天下第一好·咏春 DJ 21s」白底卡通双人编舞 `duo-yongchun`（21.208s / 1280×720 / 24fps / 11 动作单元，`reuse:true` 通用复用、也作为《咏春 DJ》片段绑定的专属舞段；用户在其他平台生成的白底双角色成片，去水印后由 15.04s 匀速拉伸对齐 21s 参考编舞），都是按参考角色图生成的 AI 真人双人舞（1280×720，约 10s/段）。Stage 18 新增街舞 F House 律动 / G Krump / H 太空步与分离 / I 爆款 2 / J Locking，芭蕾 F Allegro 小跳 / G 分腿跳 / H Adagio 慢板控制 / I 旋转进阶 / J 大跳进阶定格。
+- `assets/dance/*.mp4` + `assets/dance/manifest.json` 随插件分发：街舞 10 段（A–J，51 动作单元）+ 芭蕾 10 段（A–J，51 动作单元），外加 1 段「我俩天下第一好·咏春 DJ 21s」白底卡通双人编舞 `duo-yongchun`（21.208s / 1280×720 / 24fps / 11 动作单元，`style:"yongchun"` 独立舞种：在右下 ⚙ 设置 → 舞种模式里选「天下第一好 Dancing Only」后，不管放什么歌都只循环这一支整段编舞（已取消《咏春 DJ》歌曲强绑定，也不并入街舞/芭蕾池）；用户在其他平台生成的白底双角色成片，去水印后由 15.04s 匀速拉伸对齐 21s 参考编舞），都是按参考角色图生成的 AI 真人双人舞（1280×720，约 10s/段）。Stage 18 新增街舞 F House 律动 / G Krump / H 太空步与分离 / I 爆款 2 / J Locking，芭蕾 F Allegro 小跳 / G 分腿跳 / H Adagio 慢板控制 / I 旋转进阶 / J 大跳进阶定格。
 - 宿主启动时把内置舞段自动并入 `~/.dsh/wcds-dance/dance.json` 的运行时清单（同 id 以用户自己的登记为准），**新装用户不用跑 `wcds-dance add` 就能直接用**；`/status` 的 `builtinDances` 是本次从内置库补进的条数。
 - 想让某首常听的歌有固定专属路线：`node plugin/tools/wcds-dance.mjs bind --song <歌.mp3> --dance <舞段id>`（指纹识别到这首歌 → 固定舞段 + 按歌 id 生成专属动作路线，同歌同路线、不同歌不同路线），改完 `curl 'http://127.0.0.1:7891/ctl?reload=1'` 即可。
 
