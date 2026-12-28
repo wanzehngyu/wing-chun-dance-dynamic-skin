@@ -146,8 +146,14 @@ export function apply(ctx) {
     // Stage 14：舞种换档的滞回（别被 BPM 抖动带着来回切）：新舞种要持续稳定一段时间才切，两次切换之间也有冷却
     let pendingStyle = null; // { style, since }
     let lastStyleSwitchAt = 0;
-    const STYLE_SWITCH_STABLE_MS = 2500;
-    const STYLE_SWITCH_COOLDOWN_MS = 6000;
+    const STYLE_SWITCH_STABLE_MS = 3500;
+    const STYLE_SWITCH_COOLDOWN_MS = 8000;
+    // Stage 16：「一首歌一个舞种」—— 舞种按最近 12s 的 BPM **中位数**判档（不用瞬时 BPM）：
+    // 真实歌曲的 BPM 估计常在三连音/半拍/倍拍之间跳（实测某首歌在同一段里 92 ↔ 122 ↔ 153 来回），
+    // 瞬时值一跨 100/120 阈值就换舞种 → 同一首歌里一会儿芭蕾一会儿街舞。中位数对少数拍跳不敏感。
+    let bpmHist = []; // { t, bpm }（仅 conf>=0.45 的快照）
+    const BPM_HIST_MS = 12000;
+    const BPM_HIST_MIN = 8; // 至少 8 个快照（约 4s）才出中位数
     const danceSongRuntime = new Map(); // songId -> { hit, cooldownUntil }
     const tempoTracker = createTempoTracker({
       every: 15, // 30Hz 帧 → 每 0.5s 出一次节拍快照
@@ -159,6 +165,11 @@ export function apply(ctx) {
       try { snap = tempoTracker.push(frame); } catch (e) { return; }
       if (!snap) return;
       state.tempo = snap;
+      if (snap.active && snap.conf >= 0.45 && snap.bpm > 0) {
+        const t = Number(snap.at) || Date.now();
+        bpmHist.push({ t, bpm: snap.bpm });
+        while (bpmHist.length && bpmHist[0].t < t - BPM_HIST_MS) bpmHist.shift();
+      }
       broadcastEvent("tempo", snap);
     }
 
@@ -410,21 +421,29 @@ export function apply(ctx) {
       state.dances = dances.map((d) => ({ id: d.id, title: d.title, opacity: d.opacity, style: d.style, url: d.url, units: d.units }));
       state.danceSongs = danceSongs.map((s) => ({ id: s.id, title: s.title, dance: s.dance, threshold: s.threshold }));
       danceSongRuntime.clear();
-      activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false; pendingStyle = null; lastStyleSwitchAt = 0;
+      activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false; pendingStyle = null; lastStyleSwitchAt = 0; bpmHist = [];
       if (danceActive && !dances.find((d) => d.id === danceActive.dance)) clearDance("reload");
       log("dances loaded:", dances.map((d) => d.id).join(", ") || "(none)",
         "| songs:", danceSongs.map((s) => s.id + "->" + s.dance).join(", ") || "(none)", "from", DANCE_DIR);
     }
+    /** 最近 12s 有效 BPM 快照的中位数（不足 ~4s 返回 0）。 */
+    function medianBpm() {
+      if (bpmHist.length < BPM_HIST_MIN) return 0;
+      const arr = bpmHist.map((x) => x.bpm).sort((a, b) => a - b);
+      return arr[arr.length >> 1];
+    }
     /**
-     * Stage 9：按实时 BPM 判定舞种（与客户端 rigPickStyle 同一套分档 + 滞回）：
-     *   ≥120 → hiphop；≤100 → ballet；100–120 或还没测准 → 维持当前舞种（curStyle，可为空）。
+     * Stage 9 / 16：按「BPM 中位数」判定舞种（不再用瞬时 BPM）：
+     *   ≥120 → hiphop；≤100 → ballet；中间档 → 维持当前舞种（curStyle）；还没定过又正好落在 100–120 → ≥110 选街舞、否则芭蕾。
+     * 一首歌里通常只会在「整首歌的节奏真的偏向另一边」且持续一段时间后才换一次舞种。
      */
     function tempoStyle(curStyle) {
-      const t = state.tempo;
-      if (!(t && t.active && t.conf >= 0.45 && t.bpm > 0)) return curStyle || "";
-      if (t.bpm >= 120) return "hiphop";
-      if (t.bpm <= 100) return "ballet";
-      return curStyle || "";
+      const m = medianBpm();
+      if (!m) return curStyle || "";
+      if (m >= 120) return "hiphop";
+      if (m <= 100) return "ballet";
+      if (!curStyle) return m >= 110 ? "hiphop" : "ballet";
+      return curStyle;
     }
     /** 在带 style 的舞段里挑一段属于 style 的（多段时避开 prevId 轮换）；没有就返回 null。 */
     function pickStyleDance(style, prevId) {
@@ -550,7 +569,7 @@ export function apply(ctx) {
           fallbackArmed = true;
           const clip = pickFallbackDance(lastDanceId);
           if (clip) showDanceClip(clip.id, { songId: null, title: "", fallback: true });
-          pendingStyle = null; lastStyleSwitchAt = now;
+          pendingStyle = null; lastStyleSwitchAt = now - 4000; // 起播后约 7–8s（中位数成形 + 稳定 3.5s）即可按本歌节奏纠一次舞种
         } else if (danceDefault === "auto") {
           // Stage 9：播放途中歌曲节拍换档（慢歌 → 快歌，或测准了 BPM）→ 换成对应舞种的舞段
           // Stage 14：新舞种要持续稳定 STYLE_SWITCH_STABLE_MS 且过了冷却才切（避免 BPM 抖动时来回换）；
@@ -575,6 +594,7 @@ export function apply(ctx) {
       } else {
         fallbackArmed = false;
         pendingStyle = null;
+        bpmHist = []; // 停歌 → 历史清空，下一首歌重新按其中位数判舞种
         clearDance("silence");
       }
     }
@@ -633,6 +653,8 @@ export function apply(ctx) {
         cueActive: state.cueActive ? state.cueActive.id : null,
         cueScores: state.cueScores,
         tempo: state.tempo,
+        bpmMedian: medianBpm(),
+        bpmHistN: bpmHist.length,
         dances: state.dances,
         danceSongs: state.danceSongs,
         dance: state.danceActive,

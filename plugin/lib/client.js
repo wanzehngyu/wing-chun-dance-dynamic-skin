@@ -460,8 +460,35 @@ window.__ModuleLoader__.load({
     /** 给「当前结束姿态」挑最搭的下一段（含镜像判断）。返回 { idx, flip }；随机量来自该歌专属 rand。 */
     function pickNextUnit(seq) {
       var units = seq.units;
+      var curU = (seq.idx >= 0 && units[seq.idx]) ? units[seq.idx] : null;
+      var curClip = seq.playingClip || seq.clipId;
+      // Stage 16：同一片段里「物理相连」的下一段动作 → 无条件顺着跳（不受 tempo 能量档过滤、不做姿态挑选，动作零中断），把一支舞顺着跳到片尾
+      if (curU && curU.end != null) {
+        var ce = curU.end;
+        for (var q = 0; q < units.length; q++) {
+          var uq = units[q];
+          if (q !== seq.lastUnit && (uq.clipId || seq.clipId) === curClip && uq.start != null && Math.abs((uq.start || 0) - ce) < 0.08) {
+            S.dancePickDebug = { t: Date.now(), curClip: curClip, path: "contig", idx: q, clip: uq.clipId || seq.clipId, poolN: units.length };
+            return { idx: q, flip: !!seq.flip };
+          }
+        }
+      }
       var pool = tierPool(units, seq.tier);
-      var cur = (seq.idx >= 0 && units[seq.idx] && units[seq.idx].p1) ? units[seq.idx].p1 : null;
+      // 片尾换片段：只要别的片段还有可用单元，就去跳另一支舞（不原地重播同一片段）→ 同一首歌里也会轮换不同片段
+      var recent = seq.recentClips || [];
+      var otherPool = pool.filter(function (i) {
+        var c = units[i].clipId || seq.clipId;
+        return c !== curClip && recent.indexOf(c) < 0 && i !== seq.lastUnit && !(i === seq.prevUnit && pool.length > 2);
+      });
+      if (!otherPool.length) otherPool = pool.filter(function (i) { return (units[i].clipId || seq.clipId) !== curClip && i !== seq.lastUnit; });
+      var hadOther = otherPool.length;
+      if (otherPool.length) {
+        pool = otherPool;
+        // 刚跳完的片段记进「最近跳过」：接下来两支不重复，5 支舞尽量轮着上（同一首歌里不会反复只跳同一支）
+        if (curU) { recent = recent.slice(-2); if (recent.indexOf(curClip) < 0) recent.push(curClip); seq.recentClips = recent; }
+      }
+      S.dancePickDebug = { t: Date.now(), curClip: curClip, path: hadOther ? "other" : "same", idx: -1, clip: "", poolN: pool.length, unitsN: units.length };
+      var cur = curU && curU.p1 ? curU.p1 : null;
       var endPose = cur ? (seq.flip ? poseFlip(cur) : cur) : null;
       var rnd = seq.rand || Math.random;
       var scored = [];
@@ -476,13 +503,13 @@ window.__ModuleLoader__.load({
           if (b > a + 0.02) { score = b; flip = true; } else score = a;
           score += rnd() * 0.025;                                // 该歌专属抖动，避免每次走同一条路线
         }
-        if (u.clipId && u.clipId === seq.playingClip) score += 0.02; // 轻微偏向当前片段，减少 src 切换次数
         scored.push({ idx: i, flip: flip, score: score });
       }
       if (!scored.length) scored.push({ idx: seq.lastUnit, flip: false, score: -1 });
       scored.sort(function (x, y) { return y.score - x.score; });
-      if (scored.length > 1 && scored[0].score - scored[1].score < 0.02 && rnd() < 0.5) return scored[1];
-      return scored[0];
+      if (scored.length > 1 && scored[0].score - scored[1].score < 0.02 && rnd() < 0.5) { var r1 = scored[1]; if (S.dancePickDebug) { S.dancePickDebug.idx = r1.idx; S.dancePickDebug.clip = (units[r1.idx].clipId || seq.clipId); } return r1; }
+      var r0 = scored[0]; if (S.dancePickDebug) { S.dancePickDebug.idx = r0.idx; S.dancePickDebug.clip = (units[r0.idx].clipId || seq.clipId); }
+      return r0;
     }
     /** 把速率量化到「整拍」：让这段动作正好占整数拍，切点就自然落在拍子上（超出 0.8–1.32 范围则不锁拍）。 */
     function unitRate(dur) {
@@ -593,13 +620,24 @@ window.__ModuleLoader__.load({
         back.addEventListener("loadedmetadata", onMeta2);
       }
     }
-    /** 预选下一段：有「待切换舞种」就先预载新舞段首单元；否则预选本序列的下一单元（连续段不预载）。 */
+    /** 当前片段里是否还有物理相连的下一段动作（还有 → 先把这支舞跳完，换舞种也要等片尾）。 */
+    function hasContiguousNext(seq) {
+      if (!seq || !seq.unit || !seq.units) return false;
+      var cur = seq.unit, curClip = seq.playingClip, e = cur.end || 0;
+      for (var i = 0; i < seq.units.length; i++) {
+        var u = seq.units[i];
+        if ((u.clipId || seq.clipId) === curClip && u.start != null && Math.abs((u.start || 0) - e) < 0.08) return true;
+      }
+      return false;
+    }
+    /** 预选下一段：有「待切换舞种」就先预载新舞段首单元（但要等当前这支舞跳到片尾）；否则预选本序列的下一单元（连续段不预载）。 */
     function prepBack(seq) {
       var back = S.danceElB;
       if (!back || !seq) return;
       var target = null;
       var pend = S.dancePendingSwitch;
-      if (pend && pend.url && pend.id !== seq.clipId) {
+      // 同舞种的「换片段」不需要切：池子里本来就包含该舞种全部片段，接着按姿态挑就行；只在舞种真正变了且当前片段已到片尾时预载新舞段
+      if (pend && pend.url && pend.id !== seq.clipId && pend.style !== seq.style && !hasContiguousNext(seq)) {
         var seq2 = makeDanceSeq(pend);
         seq2.playingClip = pend.id;
         if (seq2.units && seq2.units.length) {
@@ -721,9 +759,12 @@ window.__ModuleLoader__.load({
       var tier = songTier();
       if (reset || tier !== seq.tier) { seq.tier = tier; seq.prevUnit = -1; }
       var nx = reset ? null : seq.next;
-      // ① 舞种切换到点：换预载好的新舞段首单元（等当前动作跳完才换，不腰斩）
+      // ① 舞种切换到点：换预载好的新舞段首单元（等当前这支舞跳到片尾才换，不腰斩）
       if (nx && nx.kind === "switch" && nx.ready && nx.seq2) {
         var pend = S.dancePendingSwitch;
+        if (!pend || pend.id !== nx.seq2.clipId) { nx = null; seq.next = null; } // 待切换已被取消/换目标 → 丢弃，走正常挑段
+      }
+      if (nx && nx.kind === "switch" && nx.ready && nx.seq2) {
         var seq2 = nx.seq2;
         S.danceSeq = seq2;
         if (pend && pend.id === seq2.clipId) {
