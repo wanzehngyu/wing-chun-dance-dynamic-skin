@@ -235,7 +235,8 @@ window.__ModuleLoader__.load({
               S.danceCurrent = (j && j.dance && j.dance.url) ? {
                 id: j.dance.dance, title: j.dance.title, url: j.dance.url, opacity: j.dance.opacity,
                 units: j.dance.units || [], style: j.dance.style || "",
-                songId: j.dance.songId, songTitle: j.dance.songTitle, fallback: j.dance.fallback
+                songId: j.dance.songId, songTitle: j.dance.songTitle, fallback: j.dance.fallback,
+                mode: j.dance.mode || "", alignSec: (typeof j.dance.alignSec === "number" ? j.dance.alignSec : null)
               } : null;
               syncDance();
             }).catch(function () {});
@@ -276,6 +277,7 @@ window.__ModuleLoader__.load({
           try { d = JSON.parse(ev.data); } catch (e) { return; }
           if (!d) return;
           if (d.type === "play" && d.url) {
+            d._recvAt = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
             S.danceCurrent = d;
             if (d.songId && d.songId !== "manual") {
               setStatus("🎵 识别到《" + (d.songTitle || d.songId) + "》→ 背景舞步换成「" + (d.title || d.id) + "」");
@@ -305,6 +307,7 @@ window.__ModuleLoader__.load({
       if (S.danceEl) { try { S.danceEl.pause(); } catch (e) {} S.danceOpacity = 0; S.danceEl.style.opacity = "0"; S.danceClipId = null; }
       if (S.danceElB) { try { S.danceElB.pause(); } catch (e) {} S.danceElB.style.opacity = "0"; }
       S.dancePendingSwitch = null; S.danceFade = null;
+      S.sectionPlay = null;
     }
 
     // ---------------- Stage 3：cue（歌 → 跳舞视频） ----------------
@@ -443,7 +446,9 @@ window.__ModuleLoader__.load({
       if (d && d.style) {
         for (var a = 0; a < list.length; a++) {
           var x = list[a];
-          if (x.style !== d.style || !x.units || x.units.length < 2) continue;
+          if (!x.units || x.units.length < 2) continue;
+          // Stage 19：同舞种片段组成主池；带 reuse:true 的「通用复用片段」（如咏春 21s 编舞）也并进来 → 放别的歌时也能轮到它
+          if (x.style !== d.style && !(x.reuse && x.id !== d.id)) continue;
           for (var b = 0; b < x.units.length; b++) {
             var u = x.units[b];
             out.push({ start: u.start, end: u.end, energy: u.energy || 0, p0: u.p0, p1: u.p1, clipId: x.id, url: x.url, title: x.title || x.id, idx: b });
@@ -867,8 +872,8 @@ window.__ModuleLoader__.load({
       }
       if (S.danceOpacity === 0 && !S.danceVisible && !v.paused) { try { v.pause(); } catch (e) {} }
       // 窗口在后台时 Chromium 可能把视频暂停；这里周期性把它拉起来（换源加载期间除外）
-      var waitingLoad = !!(S.danceSeq && (S.danceSeq.pending || S.danceSeq.loading));
-      if (S.danceVisible && v.paused && !waitingLoad && Date.now() - S.dancePlayTryAt > 500) {
+      var waitingLoad = !!(S.danceSeq && (S.danceSeq.pending || S.danceSeq.loading)) || !!(S.sectionPlay && S.sectionPlay.loading);
+      if (S.danceVisible && v.paused && !waitingLoad && !v.ended && Date.now() - S.dancePlayTryAt > 500) {
         S.dancePlayTryAt = Date.now();
         try { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
       }
@@ -892,12 +897,53 @@ window.__ModuleLoader__.load({
     }
 
     /** 根据「当前舞段 + 开关 + 是否有专属 cue」决定跳舞层是显示还是淡出；换歌（换舞段）时切换视频源。 */
+    /** Stage 19：片段绑定的一次性对齐播放（如《咏春 DJ》对应的那 21s 编舞）——
+     *  从 alignSec 秒开始、1.0× 原速顺着播到片尾后定格，不循环、不抽动作单元；播完等宿主释放绑定，再由兜底舞段溶接接管。 */
+    function syncSectionDance(d, v) {
+      if (S.sectionPlay && S.sectionPlay.clipId === d.id && S.danceClipId === d.id) { S.danceVisible = true; return; }
+      S.dancePendingSwitch = null;
+      S.danceSeq = null;
+      S.danceClipId = d.id;
+      var align = Math.max(0, Number(d.alignSec) || 0);
+      // 前台正在显示另一段（兜底舞段）→ 载到后台元素、就绪后再溶接交换，避免画面先消失
+      var holder = (S.danceElB && v && v !== S.danceElB && v.readyState >= 2 && S.danceVisible && S.danceOpacity > 0.01) ? S.danceElB : v;
+      var clipId = d.id;
+      S.sectionPlay = { clipId: clipId, align: align, loading: true };
+      holder.setAttribute("data-clip", clipId);
+      holder.setAttribute("data-src", d.url);
+      holder.onloadeddata = function () {
+        holder.onloadeddata = null;
+        if (S.danceClipId !== clipId || !S.sectionPlay || S.sectionPlay.clipId !== clipId) return;
+        S.sectionPlay.loading = false;
+        try { holder.loop = false; holder.playbackRate = 1; holder.style.transform = ""; } catch (e) {}
+        var dur = isFinite(holder.duration) && holder.duration > 0 ? holder.duration : 0;
+        // 收到事件后视频 load 也花了点时间（实测 0.3~0.5s），这部分时间音乐已经往前走了 → 把对齐位置补上（最多补 1.5s）
+        var nowPerf = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+        var waited = d._recvAt ? Math.min(1.5, Math.max(0, (nowPerf - d._recvAt) / 1000)) : 0;
+        var seekTo = align + waited;
+        try { holder.currentTime = dur > 0 ? Math.min(seekTo, Math.max(0, dur - 0.05)) : seekTo; } catch (e) {}
+        if (holder !== S.danceEl) {
+          try { holder.style.opacity = "0"; } catch (e) {}
+          try { var ph = holder.play(); if (ph && ph.catch) ph.catch(function () {}); } catch (e) {}
+          crossSwap(holder);
+        } else {
+          try { var p = holder.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+        }
+        S.danceVisible = true;
+      };
+      try { holder.src = d.url; holder.load(); } catch (e) {}
+      S.danceVisible = true;
+    }
+
     function syncDance() {
       var d = S.danceCurrent;
       var want = !!(d && d.url && S.skinOn && !S.cue);
       if (!want) { S.dancePendingSwitch = null; hideDance(); return; }
       var v = ensureDanceVideo();
       S.danceBaseOpacity = danceBaseOpacity(d);
+      // Stage 19：片段绑定 → 走一次性对齐播放（不参与单元池编排 / 不抢「同舞种池」）
+      if (d.mode === "section" && d.alignSec != null) { syncSectionDance(d, v); return; }
+      S.sectionPlay = null;
       if (S.danceClipId === d.id) {
         S.dancePendingSwitch = null;
         S.danceVisible = true;

@@ -194,6 +194,7 @@ function cmdAdd(args) {
   const manifest = readManifest(dir);
   const entry = { id, title, file: videoPath, opacity };
   if (style) entry.style = style; // Stage 9：舞种（hiphop / ballet …），default:"auto" 时宿主按歌曲 BPM 分档挑同舞种的片段
+  if (args.reuse) entry.reuse = true; // Stage 19：通用复用片段 —— 放任意歌（兜底舞段）时也能被编进动作池
   if (!args["no-units"]) {
     const units = analyzeUnits(videoPath);
     if (units && units.length > 1) {
@@ -219,12 +220,23 @@ function cmdBind(args) {
   if (!fs.existsSync(songPath)) throw new Error("歌曲文件不存在：" + songPath);
   const dir = args.dir ? path.resolve(String(args.dir)) : defaultDanceDir();
   const manifest = readManifest(dir);
-  if (!manifest.dances.find((d) => d.id === dance)) {
+  let hasDance = !!manifest.dances.find((d) => d.id === dance);
+  if (!hasDance) {
+    // 内置动作库（plugin/assets/dance/manifest.json）里的舞段也可以绑定
+    try {
+      const bMan = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "assets", "dance", "manifest.json"), "utf8"));
+      hasDance = !!(bMan.dances || []).find((d) => d.id === dance);
+    } catch {}
+  }
+  if (!hasDance) {
     throw new Error("舞段 id 不存在：" + dance + "（已有：" + (manifest.dances.map((d) => d.id).join(", ") || "无") + "）");
   }
   const id = typeof args.id === "string" ? args.id : path.basename(songPath, path.extname(songPath));
   const title = typeof args.title === "string" ? args.title : id;
-  const threshold = args.threshold !== undefined && isFinite(Number(args.threshold)) ? Number(args.threshold) : 0.72;
+  // Stage 19：mode=section → 指纹只是「歌里的那一段」（如 21s 的《咏春 DJ》副歌），实时流滑窗匹配到这一段才触发，
+  // 并按匹配位置把舞段跳到对应秒数对齐；舞段播完（窗口滑到参考末尾）就释放回兜底舞段。默认 mode=song = 整首歌绑定。
+  const mode = (args.mode === "section" || args.section === true) ? "section" : "song";
+  const threshold = args.threshold !== undefined && isFinite(Number(args.threshold)) ? Number(args.threshold) : (mode === "section" ? 0.8 : 0.72);
 
   const t0 = Date.now();
   const pcm = decodeAudio(songPath);
@@ -241,10 +253,11 @@ function cmdBind(args) {
   const fpRel = path.join("songs", id + ".fp.json");
   fs.writeFileSync(path.join(dir, fpRel), JSON.stringify(fpObj));
   const entry = { id, title, dance, fp: fpRel, threshold };
+  if (mode === "section") { entry.mode = "section"; entry.durationSec = Number(durationSec.toFixed(2)); }
   const i = manifest.songs.findIndex((s) => s.id === id);
   if (i >= 0) manifest.songs[i] = entry; else manifest.songs.push(entry);
   writeManifest(dir, manifest);
-  console.log(`✔ 《${title}》(${id}) → 舞段 "${dance}" 绑定完成：${fp.frames} 帧（${FP_FPS}fps，${durationSec.toFixed(1)}s），耗时 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  console.log(`✔ 《${title}》(${id}) → 舞段 "${dance}" 绑定完成${mode === "section" ? "（片段绑定 mode=section：只在放这段音乐时对齐起播）" : ""}：${fp.frames} 帧（${FP_FPS}fps，${durationSec.toFixed(1)}s），threshold=${threshold}，耗时 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   console.log("  指纹：" + path.join(dir, fpRel));
   console.log("  清单：" + manifestPath(dir));
   console.log("  已运行桌面端的话执行 curl 'http://127.0.0.1:7891/ctl?reload=1' 热重载即可");
@@ -287,13 +300,13 @@ function cmdList(args) {
   for (const c of m.dances) {
     const ok = c.file && fs.existsSync(path.resolve(dir, c.file)) ? "视频✓" : "视频✗";
     const un = Array.isArray(c.units) && c.units.length ? `  动作单元=${c.units.length}（能量 ${c.units.map((u) => u.energy).join("/")}）` : "  （未切动作单元）";
-    console.log(`- 舞段 ${c.id}  《${c.title || c.id}》  opacity=${c.opacity || 0.16}  ${ok}${un}  → ${c.file}`);
+    console.log(`- 舞段 ${c.id}  《${c.title || c.id}》  opacity=${c.opacity || 0.16}${c.style ? "  style=" + c.style : ""}${c.reuse ? "  reuse=通用复用" : ""}  ${ok}${un}  → ${c.file}`);
   }
   if (!m.songs.length) console.log("（还没有绑定歌曲）");
   for (const s of m.songs) {
     let info = "?";
     try { const fp = JSON.parse(fs.readFileSync(path.join(dir, s.fp), "utf8")); info = fp.frames + "帧/" + fp.durationSec + "s"; } catch { info = "指纹✗"; }
-    console.log(`- 歌曲 ${s.id}  《${s.title || s.id}》 → 舞段 ${s.dance}  threshold=${s.threshold}  ${info}`);
+    console.log(`- 歌曲 ${s.id}  《${s.title || s.id}》 → 舞段 ${s.dance}  ${s.mode === "section" ? "mode=section(片段对齐)  " : ""}threshold=${s.threshold}  ${info}`);
   }
 }
 
