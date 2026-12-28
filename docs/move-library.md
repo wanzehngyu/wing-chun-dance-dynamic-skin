@@ -342,3 +342,18 @@
   - 场景 A（yongchun 播到 7s 切 hiphop）：pending=duo-hiphop → yongchun t=0.85→20.66 播满 → 20:54:26 溶接到 `duo-hiphop/hiphop`（seq pool 51 单元 / 10 片段），片尾没腰斩；
   - 场景 B（停乐 3s→暂停期间切 hiphop→恢复）：恢复第 1 秒即 `clip=duo-hiphop seq=duo-hiphop/hiphop`，随后按池在 duo-hiphop → duo-hiphop-h → duo-hiphop-d → duo-hiphop-b 间正常轮换，不再回 yongchun；
   - 场景 C（单片段播放中连发 3 次 `restart` 事件）：t 连续 0→20.66→21.2 自然回卷 idx10→0（sw 仅 +1），无中途回片头。
+
+---
+
+## 8. Stage 22：修「片段只闪几帧/一两秒就消失换下一个」（2026-12-28 已完成 ✅）
+
+- **用户反馈**：附 7.7s 录屏（`~/Desktop/1f3864c5649c8020f558c7f5733359bb.mp4`）：无论天下第一好 only 还是街舞模式，舞蹈只出现很短一截就消失/换段。录屏 30fps 逐帧差分：2.4–4.2s 连续动作 → 4.4–4.9s 完全空 → 5.0–5.3s 闪现（约 3 帧动作）→ 5.4–6.1s 空 → 6.2–6.5s 闪现 → …约 1s 一循环。
+- **根因 A（宿主门控抖动）**：Stage 20 逐帧瞬时 `musicLevel` + `MUSIC_HOLD_MS=1200`；真实歌曲轻段/低音量或外放衰减时电平在 on/off（0.125/0.10）附近徘徊 → `musicOn` 1~3s 来回跳 → `pause`（淡出）
+  → `resume{restart}`（yongchun 回片头 / hiphop 新路线换片段）。页面内事件日志（`afplay -v 0.25` + mic）复现：3.2s pause → 5.1 resume → 7.1 restart → 10.9 pause → 11.9 resume restart…，dance 可见窗口 0.8~2s。录音对比：修复前 14s 内 2 次 pause/2 次 resume。
+- **根因 B（客户端单片段 resume 后 1.46s 处二次拉回）**：`restartDanceNow()`：`resetSeqForNewSong(seq)`（forceRestart=true）→ 单片段分支直接 `applyDanceUnit(k0)` → `prepBack(seq)` → `pickNextUnit(seq)` 看见 forceRestart 又返回 `firstIdx=0` → `seq.next` = 非连续 unit0 → 单元 0（end=1.46s）一到 `swapToBack` 回 0.0 重播。日志：resume 后 idx0 t=0.13→1.35 → 突然 0.13。
+- **修复**：
+  - 宿主 `plugin/lib/index.js`：新增 `MUSIC_SMOOTH_TAU=0.45` EMA；`musicNoiseFloor` 自适应底噪（仅 `!musicGate` 且 mic 时学习，0.04/帧，夹 0.01–0.10）；`onTh=max(baseTh.on, nf+0.045)`、`offTh=max(baseTh.off, nf+0.022)`（base mic 0.115/0.085，system 0.05/0.03 不变）；去抖 `MUSIC_GATE_ON_MS=400`、`MUSIC_GATE_OFF_MS=900`；`MUSIC_HOLD_MS=2400`；`frameMusicActive = musicGate`（tempo isActive 同源不变）。
+  - 客户端 `plugin/lib/client.js`：`restartDanceNow` 单片段分支 `seq.forceRestart=false` 后再 apply+prepBack。
+- **实测**（重启 Harness 后 · 页面 200ms 状态/SSE 日志）：
+  - 低音量 `-v 0.25`：16s 连续播放 **0 次 pause**，yongchun idx0→10 / t 0→19.9s 连续；停乐约 4s 后 pause 淡出；恢复 `resume restart` 后 idx0→4 / t 0→7.8s 连续（无 1.46s 双重启）；再次停乐按预期 pause。
+  - 正常音量街舞：24s 内仅起播 1 次 `restart`（静音边界），无 pause/resume 抖动；单元 2~2.4s 节奏轮换（idx37→38→39→46→47→48→49→50→40→41→42→43→44）；停乐约 4s 后 pause。

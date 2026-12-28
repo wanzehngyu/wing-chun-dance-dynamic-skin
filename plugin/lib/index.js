@@ -56,8 +56,13 @@ const SECTION_COOLDOWN_MS = 1500; // 片段模式跳完/对齐丢失后的冷却
 // Stage 20：音乐启停门控 —— 用「中高频频段电平」判音乐，而不是裸 rms（麦克风的空调/风扇/电流底噪全在低频，rms 一直 0.055 过不了旧门限）
 // bands[24..56) ≈ 320Hz–7kHz 均值：实测 mic 暂停底噪≈0.075、system 音乐≈0.55
 // 带滞回的门限：mic 静音底噪 p99≈0.085（12s 1.2s 窗均值 0.070–0.080），mic 收音乐≈0.15–0.23；system 静音≈0、音乐≈0.55
-const MUSIC_LEVEL_ON = { system: { on: 0.05, off: 0.03 }, mic: { on: 0.125, off: 0.10 } };
-const MUSIC_HOLD_MS = 1200;        // 活跃度掉下阈值持续这么久 → 判定暂停/静音，舞蹈淡出定格
+const MUSIC_LEVEL_ON = { system: { on: 0.05, off: 0.03 }, mic: { on: 0.115, off: 0.085 } };
+// Stage 22：门控抗抖动 —— 之前用逐帧瞬时电平 + 1.2s hold，真实歌曲的轻段/间奏或外放音量偏低时 musicOn 会 1~3s 一次地来回跳：
+// 每次掉线 → dance pause（淡出），回来 → resume restart（回片头/换新路线）→ 观感就是「一个片段只闪几帧/一两秒就消失换下一个」。
+const MUSIC_SMOOTH_TAU = 0.45;     // 活跃度 EMA 平滑时间常数（s）：压掉歌曲自身瞬时起伏
+const MUSIC_GATE_ON_MS = 400;      // 平滑电平持续 ≥on 门限这么久才算「音乐回来了」
+const MUSIC_GATE_OFF_MS = 900;     // 平滑电平持续 <off 门限这么久才算「掉线」
+const MUSIC_HOLD_MS = 2400;        // 掉线后再宽限这么久 → 判定暂停/静音，舞蹈淡出定格（真实停顿约 3s 后淡出）
 const DANCE_PAUSE_KEEP_MS = 10000; // 停乐后保留当前舞段 10s（恢复时继续），超过才彻底收掉
 
 function log(...args) {
@@ -157,6 +162,10 @@ export function apply(ctx) {
     let lastMusicActiveAt = 0; // Stage 20：最近一次「确实有音乐」的帧时间（按中高频频段活跃度，不看低频底噪）
     let frameMusicActive = false;
     let musicGate = false;     // 滞回状态：高于 on 才算有声，掉到 off 以下才算无声（避免音乐里的短暂轻音被当静音）
+    let musicLevelSmooth = 0;  // Stage 22：musicLevel 的 EMA 平滑值（门控只看它）
+    let musicLastFrameAt = 0;
+    let musicGateRiseAt = 0, musicGateFallAt = 0; // 去抖计时：过 on 门限 / 掉 off 门限的起始时刻
+    let musicNoiseFloor = 0;   // 自适应底噪（mic）：静音时学到的环境底噪，门限跟着抬高，但底噪低时对轻音乐更宽容
     let dancePaused = false;   // 无声时舞蹈淡出定格（保留 danceActive / 编排状态），恢复即淡入
     let dancePauseSince = 0;
     let songEpoch = 0, sentSongEpoch = 0; // 新歌/静音恢复 → epoch+1 → 让客户端在单元边界重启编排（片头/新路线）
@@ -266,11 +275,36 @@ export function apply(ctx) {
           let mlv = 0;
           if (frame.bands.length >= 56) { for (let bi = 24; bi < 56; bi++) mlv += frame.bands[bi]; mlv /= 32; }
           state.musicLevel = Math.round(mlv * 1000) / 1000;
-          const mth = state.source === "mic" ? MUSIC_LEVEL_ON.mic : MUSIC_LEVEL_ON.system;
-          if (!musicGate && mlv >= mth.on) musicGate = true;
-          else if (musicGate && mlv < mth.off) musicGate = false;
+          // Stage 22：平滑 + 自适应底噪 + 滞回 + 去抖（见文件头 MUSIC_* 常量注释）
+          const nowF = Date.now();
+          const dtF = Math.min(0.25, Math.max(0.004, (nowF - (musicLastFrameAt || nowF)) / 1000));
+          musicLastFrameAt = nowF;
+          const smA = 1 - Math.exp(-dtF / MUSIC_SMOOTH_TAU);
+          musicLevelSmooth = musicLevelSmooth > 0 ? musicLevelSmooth + (mlv - musicLevelSmooth) * smA : mlv;
+          const isMicSrc = state.source === "mic";
+          const baseTh = isMicSrc ? MUSIC_LEVEL_ON.mic : MUSIC_LEVEL_ON.system;
+          if (!isMicSrc) musicNoiseFloor = 0; // system tap 静音时电平≈0，不需要自适应底噪
+          else if (!musicGate) {
+            // 只在校验为「无声」时缓慢学习环境底噪（快降慢升，夹在 0.01–0.10）
+            const tgt = Math.min(musicLevelSmooth, musicNoiseFloor > 0 ? musicNoiseFloor + 0.004 : musicLevelSmooth);
+            musicNoiseFloor = musicNoiseFloor > 0 ? musicNoiseFloor + (tgt - musicNoiseFloor) * 0.04 : musicLevelSmooth;
+            musicNoiseFloor = Math.max(0.01, Math.min(0.10, musicNoiseFloor));
+          }
+          const onTh = Math.max(baseTh.on, isMicSrc ? musicNoiseFloor + 0.045 : 0);
+          const offTh = Math.max(baseTh.off, isMicSrc ? musicNoiseFloor + 0.022 : 0);
+          if (!musicGate) {
+            if (musicLevelSmooth >= onTh) {
+              if (!musicGateRiseAt) musicGateRiseAt = nowF;
+              else if (nowF - musicGateRiseAt >= MUSIC_GATE_ON_MS) { musicGate = true; musicGateRiseAt = 0; musicGateFallAt = 0; }
+            } else musicGateRiseAt = 0;
+          } else {
+            if (musicLevelSmooth < offTh) {
+              if (!musicGateFallAt) musicGateFallAt = nowF;
+              else if (nowF - musicGateFallAt >= MUSIC_GATE_OFF_MS) { musicGate = false; musicGateFallAt = 0; musicGateRiseAt = 0; }
+            } else musicGateFallAt = 0;
+          }
           frameMusicActive = musicGate;
-          if (frameMusicActive) lastMusicActiveAt = Date.now();
+          if (frameMusicActive) lastMusicActiveAt = nowF;
           broadcast(line);
           matchOnFrame(frame);
           tempoOnFrame(frame);

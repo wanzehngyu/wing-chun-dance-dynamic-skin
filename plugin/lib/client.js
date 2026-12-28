@@ -536,6 +536,9 @@ window.__ModuleLoader__.load({
         var k0 = firstUnitOf(seq);
         if (k0 >= 0) {
           var u0 = seq.units[k0];
+          // Stage 22：这里已经直接落到了片头单元，必须把 resetSeqForNewSong 留下的 forceRestart 消费掉，
+          // 否则紧接着的 prepBack→pickNextUnit 还会按 forceRestart 再挑一次片头单元 → 片头单元（~1.5s）一跳完就被 swapToBack 拉回 0.0 重播
+          seq.forceRestart = false;
           applyDanceUnit(k0, false, beatRate(u0.end - u0.start));
           prepBack(seq);
           return;

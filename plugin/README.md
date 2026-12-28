@@ -56,6 +56,7 @@ dsh web
 - [x] Stage 7 姿态衔接 + 踩拍：`analyze` 细粒度（0.8–2.4s）+ 首尾姿态描述子 `p0/p1`（16×9 灰度格子，144 维零均值单位向量）；客户端 `pickNextUnit` 余弦相似度选段（含镜像判断）、`unitRate` 速率按整拍量化、60–320ms 内等到拍点再切（rAF + `timeupdate` + 150ms 定时器）；宿主透传 `p0/p1`。真实剪影素材 `women-shadow`（17s+4s 拼 21s，10 单元）实测通过
 - [x] Stage 20 音乐启停门控：宿主改用 `bands[24..56)`（≈320Hz–7kHz）均值 + 滞回门限判「音乐在不在播」（mic on/off=0.125/0.10、system=0.05/0.03），麦克风的空调/风扇低频底噪（≈0.07–0.09）不再被当成音乐；节拍跟踪 `isActive` 同源。没音乐持续 1.2s → SSE `dance{type:"pause"}`（客户端淡出定格在当前帧、保留编排）；10s 没音乐才 `clearDance("silence-long")`；音乐回来 `resume{restart}`（静音算新边界 → 单片段回片头单元 0、多片段换新路线）或连续播换歌（BPM 跃迁）`restart`（当前单元跳完在边界换）；`🕺 舞蹈` 开关也控制视频舞段显隐
 - [x] Stage 21 修「只跳街舞仍循环天下第一好 / 21 秒播不全」：`play` 事件为权威指令先清旧 pending；`syncDance()` 暂停/关闭时保留 `dancePendingSwitch`，`danceClipId===d.id` 分支不再误清新舞段 pending；`restartDanceNow()` 优先采纳 pending 并校验 `seq.clipId===d.id`；`restartDanceAtBoundary()` 忽略 `singleClip`（单支舞不被换歌边界拉回片头）；`stop` 清 pending
+- [x] Stage 22 修「片段闪几帧就消失换下一个」：宿主音乐门控加 EMA 平滑（τ=0.45s）+ mic 自适应底噪 + 去抖（on 400ms / off 900ms）+ hold 1200→2400ms，真实歌曲轻段/低音量不再让 pause/resume 反复跳；客户端单片段 `restartDanceNow` 消费 `forceRestart`，resume 后不再在片头单元末尾拉回 0.0
 - [ ] Stage 2（原生版 · Windows）：WASAPI loopback helper（本机无法测试，待有 Windows 环境）
 
 ## 已知限制
