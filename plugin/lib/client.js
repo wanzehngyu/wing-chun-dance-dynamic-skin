@@ -68,6 +68,7 @@ window.__ModuleLoader__.load({
       danceEl: null,       // 前台 <video id="wcds-dance">（双缓冲的前台）
       danceElB: null,      // 后台 <video id="wcds-dance-b">（预载下一单元/新舞段首单元）
       dancePendingSwitch: null, // 待切换舞段（新歌/舞种换档）：等当前动作单元跳完在边界上换
+      danceFade: null,     // 溶接状态：{ from, t0, dur } —— 换片段时旧画面淡出、新画面淡入（总不透明度保持恒定）
       danceClipId: null,
       danceVisible: false,
       danceOpacity: 0,
@@ -292,7 +293,7 @@ window.__ModuleLoader__.load({
       hideDance();
       if (S.danceEl) { try { S.danceEl.pause(); } catch (e) {} S.danceOpacity = 0; S.danceEl.style.opacity = "0"; S.danceClipId = null; }
       if (S.danceElB) { try { S.danceElB.pause(); } catch (e) {} S.danceElB.style.opacity = "0"; }
-      S.dancePendingSwitch = null;
+      S.dancePendingSwitch = null; S.danceFade = null;
     }
 
     // ---------------- Stage 3：cue（歌 → 跳舞视频） ----------------
@@ -552,6 +553,16 @@ window.__ModuleLoader__.load({
       if (!back || !target) return;
       var tok = ++seq.prepTok;
       target._tok = tok;
+      // 这个后台元素如果正在溶接淡出（还是上一段的旧画面）→ 等它淡完再 load，别把淡出画面清空
+      if (S.danceFade && S.danceFade.from === back) {
+        var nowF = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+        var remain = Math.max(40, S.danceFade.dur - (nowF - S.danceFade.t0) + 40);
+        setTimeout(function () {
+          if (S.danceSeq !== seq || seq.next !== target || target._tok !== tok) return;
+          loadBackFor(seq, target);
+        }, remain);
+        return;
+      }
       var wantSrc = target.url, start = target.start || 0, clipId = target.clipId;
       var alive = function () { return S.danceSeq === seq && seq.next === target && target._tok === tok; };
       var markReady = function () { if (alive()) target.ready = true; };
@@ -612,7 +623,17 @@ window.__ModuleLoader__.load({
       if (target.contiguous) return;
       loadBackFor(seq, target);
     }
-    /** 交换前后台：后台已就位在目标单元起点 → 起播后台、暂停前台、对调指针（零加载空档）。 */
+    /** Stage 15：溶接（crossfade）——对调前后台指针，旧前台保持最后一帧在 ~240ms 内淡出、新前台淡入（两张画面互补，总不透明度≈恒定，不变亮也不出现空白）。 */
+    function crossSwap(nf) {
+      var old = S.danceEl;
+      if (!nf || nf === old) return;
+      if (S.danceFade && S.danceFade.from && S.danceFade.from !== old) { try { S.danceFade.from.style.opacity = "0"; } catch (e) {} }
+      try { old.pause(); } catch (e) {}
+      var now = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+      S.danceFade = { from: old, t0: now, dur: 240 };
+      S.danceEl = nf; S.danceElB = old;
+    }
+    /** 交换前后台：后台已就位在目标单元起点 → 起播后台、暂停前台、对调指针（零加载空档，溶接过渡）。 */
     function swapToBack(seq, k, flip, rate) {
       var back = S.danceElB, front = S.danceEl, u = seq.units[k];
       if (!back || !front || !u) return false;
@@ -625,10 +646,8 @@ window.__ModuleLoader__.load({
       try { back.style.transform = flip ? "scaleX(-1)" : ""; } catch (e) {}
       if (Math.abs((back.currentTime || 0) - (u.start || 0)) > 0.12) { try { back.currentTime = u.start || 0; } catch (e) {} }
       try { var p = back.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
-      try { front.pause(); } catch (e) {}
-      front.style.opacity = "0";
-      back.style.opacity = S.danceOpacity.toFixed(3);
-      S.danceEl = back; S.danceElB = front;
+      try { back.style.opacity = "0"; } catch (e) {}
+      crossSwap(back); // 旧前台保持最后一帧淡出，新前台淡入（不硬切、不空白）
       return true;
     }
     /** 同片段连续段：前台继续播（不 seek、不换元素），只更新速率/镜像。 */
@@ -657,10 +676,29 @@ window.__ModuleLoader__.load({
         if (v.paused) { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
       };
       if (wantClip !== seq.playingClip || v.getAttribute("data-clip") !== wantClip) {
-        // 跨片段（兜底）：前台重新加载
+        // 跨片段（兜底）：把新片段加载到后台元素、加载好再溶接交换 —— 前台继续显示旧画面，绝不出现「人物消失再加载出来」的空白
         seq.playingClip = wantClip;
         seq.switches = (seq.switches || 0) + 1;
         seq.loading = true;
+        var back = S.danceElB;
+        if (back && back !== v) {
+          back.setAttribute("data-clip", wantClip);
+          back.setAttribute("data-src", wantSrc);
+          back.onloadeddata = function () {
+            back.onloadeddata = null;
+            if (S.danceSeq !== seq || seq.unit !== u) return;
+            try { back.currentTime = u.start || 0; } catch (e) {}
+            try { back.playbackRate = rate; } catch (e) {}
+            try { back.style.transform = flip ? "scaleX(-1)" : ""; } catch (e) {}
+            try { back.style.opacity = "0"; } catch (e) {}
+            try { var pb = back.play(); if (pb && pb.catch) pb.catch(function () {}); } catch (e) {}
+            seq.loading = false;
+            crossSwap(back);
+          };
+          try { back.src = wantSrc; back.load(); } catch (e) { seq.loading = false; back.onloadeddata = null; }
+          return;
+        }
+        // 连后台元素都没有（极早兜底）
         try { v.pause(); } catch (e) {}
         v.setAttribute("data-clip", wantClip);
         v.setAttribute("data-src", wantSrc);
@@ -759,7 +797,22 @@ window.__ModuleLoader__.load({
       var step = S._tickByTimer ? 0.35 : 0.12; // 后台定时器频率低，每 tick 多走一点，淡入淡出耗时仍≈0.5s
       S.danceOpacity += (dTarget - S.danceOpacity) * step;
       if (Math.abs(dTarget - S.danceOpacity) < 0.004) S.danceOpacity = dTarget;
-      v.style.opacity = S.danceOpacity.toFixed(3);
+      // Stage 15 溶接：换片段后的 ~240ms 里，旧画面按 (1-k) 淡出、新画面按 k 淡入，两者之和 = S.danceOpacity（总不透明度恒定）
+      if (S.danceFade) {
+        var nowT = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+        var kk = (nowT - S.danceFade.t0) / S.danceFade.dur;
+        if (kk < 0) kk = 0; if (kk > 1) kk = 1;
+        if (kk >= 1) {
+          try { S.danceFade.from.style.opacity = "0"; } catch (e) {}
+          S.danceFade = null;
+          v.style.opacity = S.danceOpacity.toFixed(3);
+        } else {
+          try { S.danceFade.from.style.opacity = (S.danceOpacity * (1 - kk)).toFixed(3); } catch (e) {}
+          v.style.opacity = (S.danceOpacity * kk).toFixed(3);
+        }
+      } else {
+        v.style.opacity = S.danceOpacity.toFixed(3);
+      }
       if (S.danceOpacity === 0 && !S.danceVisible && !v.paused) { try { v.pause(); } catch (e) {} }
       // 窗口在后台时 Chromium 可能把视频暂停；这里周期性把它拉起来（换源加载期间除外）
       var waitingLoad = !!(S.danceSeq && (S.danceSeq.pending || S.danceSeq.loading));
@@ -816,15 +869,27 @@ window.__ModuleLoader__.load({
         if (!samePend || !S.danceSeq.next || S.danceSeq.next.kind !== "switch") { S.danceSeq.next = null; prepBack(S.danceSeq); }
         return;
       }
-      // 首次 / 空闲 → 直接切
+      // 首次 / 空闲 → 直接切（若前台正在放旧画面：新片段加载到后台元素，加载好再溶接交换，避免旧画面先消失）
       S.dancePendingSwitch = null;
       S.danceClipId = d.id;
       S.danceSeq = null;
       var clipId = d.id;
-      v.setAttribute("data-clip", clipId);
-      v.setAttribute("data-src", d.url);
-      v.onloadeddata = function () { v.onloadeddata = null; onDanceLoaded(clipId); };
-      v.src = d.url;
+      var holder = (S.danceElB && v && v !== S.danceElB && v.readyState >= 2 && S.danceVisible && S.danceOpacity > 0.01) ? S.danceElB : v;
+      holder.setAttribute("data-clip", clipId);
+      holder.setAttribute("data-src", d.url);
+      holder.onloadeddata = function () {
+        holder.onloadeddata = null;
+        if (S.danceClipId !== clipId) return;
+        if (holder !== S.danceEl) {
+          try { holder.currentTime = 0; } catch (e) {}
+          try { holder.style.opacity = "0"; } catch (e) {}
+          try { var ph = holder.play(); if (ph && ph.catch) ph.catch(function () {}); } catch (e) {}
+          crossSwap(holder);
+        }
+        S.danceVisible = true;
+        onDanceLoaded(clipId);
+      };
+      try { holder.src = d.url; holder.load(); } catch (e) {}
       S.danceVisible = true;
     }
 
@@ -1240,7 +1305,7 @@ window.__ModuleLoader__.load({
       if (S.danceFadeTimer) { clearTimeout(S.danceFadeTimer); S.danceFadeTimer = 0; }
       if (S.danceEl && S.danceEl.parentNode) S.danceEl.parentNode.removeChild(S.danceEl);
       if (S.danceElB && S.danceElB.parentNode) S.danceElB.parentNode.removeChild(S.danceElB);
-      S.danceEl = null; S.danceElB = null; S.dancePendingSwitch = null; S.danceClipId = null; S.danceVisible = false; S.danceOpacity = 0;
+      S.danceEl = null; S.danceElB = null; S.dancePendingSwitch = null; S.danceFade = null; S.danceClipId = null; S.danceVisible = false; S.danceOpacity = 0;
       S.tempo = null; S.dances = []; S.danceCurrent = null; S.danceSeq = null;
       if (S.rigCanvas && S.rigCanvas.parentNode) S.rigCanvas.parentNode.removeChild(S.rigCanvas);
       S.rigCanvas = null; S.rigCtx = null; S.rig = null; S.rigOpacity = 0; S.rigStyle = null; S.lastFrameAt = 0; S.lastLoudAt = 0;
