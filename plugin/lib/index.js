@@ -52,6 +52,7 @@ const CUE_HIT_NEEDED = 2;     // 连续 2 次命中才算
 const CUE_STOP_MISS = 4;      // 连续 4 次掉分/静音（约 4s）才算停
 const CUE_STOP_DELTA = 0.12;  // 分数比阈值低这么多才记 miss
 const CUE_COOLDOWN_MS = 12000;
+const SECTION_COOLDOWN_MS = 1500; // 片段模式跳完/对齐丢失后的冷却：很短，旋律循环播放时下一遍开头能马上重新对上
 
 function log(...args) {
   console.log("[wcds]", ...args);
@@ -118,6 +119,7 @@ export function apply(ctx) {
       danceSongs: [], // 歌 → 舞段 绑定清单
       danceActive: null, // 当前在放的舞段
       danceSongScores: {},
+      danceSongPos: {}, // 调度调试：每个绑定歌当前窗口最佳匹配的起点帧（-1=无）
     };
     /** SSE 客户端集合 */
     const clients = new Set();
@@ -137,6 +139,7 @@ export function apply(ctx) {
     let danceSongLastPos = {}; // 每个绑定歌最近一次匹配在参考指纹里的起点帧（section 模式用来算对齐位置）
     let activeDanceSongAlign = 0; // section 模式：命中瞬间「现在」落在参考片段里的第几秒
     let activeDanceSongAlignAt = 0; // 命中瞬间的时间戳（重新展示时按经过时间前推对齐位置）
+    let activeDanceSongPos0 = 0; // 命中瞬间窗口起点在参考指纹里的帧号（片段模式用来校验「匹配位置有没有跟着时间前进」）
     let danceDefault = "rotate"; // 兜底：某个舞段 id，或 "rotate"（未知歌时轮换）
     let activeDanceSong = null;
     let danceSongMisses = 0;
@@ -489,7 +492,7 @@ export function apply(ctx) {
       state.danceSongs = danceSongs.map((s) => ({ id: s.id, title: s.title, dance: s.dance, threshold: s.threshold, mode: s.mode }));
       danceSongRuntime.clear();
       activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false; pendingStyle = null; lastStyleSwitchAt = 0; bpmHist = []; jumpCand = null; songBoundaryAt = 0; lastTempoSilentAt = 0;
-      danceSongLastPos = {}; activeDanceSongAlign = 0; activeDanceSongAlignAt = 0;
+      danceSongLastPos = {}; activeDanceSongAlign = 0; activeDanceSongAlignAt = 0; activeDanceSongPos0 = 0;
       if (danceActive && !dances.find((d) => d.id === danceActive.dance)) clearDance("reload");
       log("dances loaded:", dances.map((d) => d.id).join(", ") || "(none)",
         "| songs:", danceSongs.map((s) => s.id + "->" + s.dance).join(", ") || "(none)", "from", DANCE_DIR);
@@ -630,6 +633,7 @@ export function apply(ctx) {
         }
       }
       state.danceSongScores = scores;
+      state.danceSongPos = posMap;
       danceSongLastPos = posMap;
       // 采集停摆（静默时系统 tap 可能不再送帧）也算“没声音”，不然会卡在上一次的状态里
       const stalled = now - state.lastFrameAt > 1500;
@@ -642,11 +646,21 @@ export function apply(ctx) {
         // 窗口滑到参考末尾（pos + w ≥ refFrames）说明这段音乐已经放完 → 立刻释放，回到兜底舞段
         const p = posMap[s.id] != null ? posMap[s.id] : -1;
         const atEnd = s.mode === "section" && !silent && p >= 0 && win && (p + win.w) >= s.refFrames - 2;
-        if (silent || atEnd || sc < s.threshold - CUE_STOP_DELTA) danceSongMisses++; else danceSongMisses = 0;
-        if (danceSongMisses >= (atEnd ? 1 : CUE_STOP_MISS)) {
+        // Stage 19.3：片段模式按「时间」兜底收尾 —— 从命中对齐点起，舞蹈视频播到片尾（对齐起点 + 已过时间 ≥ 片段时长）就释放。
+        // 否则歌里咏春旋律还在循环/延续时，滑窗总能以 ≥threshold 的分数匹配到参考里别的位置（pos 乱跳、永远到不了末尾），
+        // 会一直停在 section 里；客户端的一次性对齐视频播到片尾就定格 → 画面卡住不动。
+        const secDur = s.mode === "section" ? (s.durationSec > 0 ? s.durationSec : s.refFrames / FP_FPS) : 0;
+        const elapsedSec = s.mode === "section" && activeDanceSongAlignAt > 0 ? (now - activeDanceSongAlignAt) / 1000 : 0;
+        const sectionDone = s.mode === "section" && activeDanceSongAlignAt > 0 && (activeDanceSongAlign + elapsedSec) >= secDur - 0.05;
+        // 片段模式：匹配位置必须跟着真实时间往前走（每过 1s 窗口起点应前进 15 帧）。pos 乱跳 = 已经在和参考里别的位置/别的歌误配 → 记 miss
+        const expPos = s.mode === "section" ? activeDanceSongPos0 + elapsedSec * FP_FPS : -1;
+        const offPos = s.mode === "section" && !silent && p >= 0 && Math.abs(p - expPos) > 18;
+        if (silent || atEnd || sectionDone || offPos || sc < s.threshold - CUE_STOP_DELTA) danceSongMisses++; else danceSongMisses = 0;
+        if (danceSongMisses >= ((atEnd || sectionDone) ? 1 : CUE_STOP_MISS)) {
           const rt = danceSongRuntime.get(s.id) || { hit: 0, cooldownUntil: 0 };
-          rt.cooldownUntil = now + CUE_COOLDOWN_MS; rt.hit = 0; rt.lastPos = null; danceSongRuntime.set(s.id, rt);
-          log("dance song " + (s.mode === "section" ? "section done" : "lost") + ":", s.id, atEnd ? "(reached end)" : "(score drop/silence)");
+          // 片段模式正常跳完（到片尾/到时间）→ 只冷却 1.5s（歌里旋律循环时下一遍能尽早重新对上）；对其他情况仍用 12s 防抖
+          rt.cooldownUntil = now + ((atEnd || sectionDone) && s.mode === "section" ? SECTION_COOLDOWN_MS : CUE_COOLDOWN_MS); rt.hit = 0; rt.lastPos = null; danceSongRuntime.set(s.id, rt);
+          log("dance song " + (s.mode === "section" ? "section done" : "lost") + ":", s.id, atEnd ? "(reached end)" : sectionDone ? "(elapsed " + elapsedSec.toFixed(1) + "s)" : offPos ? "(drift pos=" + p + " exp=" + Math.round(expPos) + ")" : "(score drop/silence)");
           activeDanceSong = null; danceSongMisses = 0; fallbackArmed = false;
         }
       } else if (!silent) {
@@ -659,9 +673,14 @@ export function apply(ctx) {
             if (s.mode === "section") {
               // 位置连续性校验：窗口刚压到片段开头/结尾时可能出现「分数够但 pos 乱跳」的伪对齐；
               // 要求连续两次命中且 pos 正好向前推进一个检测周期（CUE_CHECK_EVERY 帧 = 1s，±5 帧容差）才算数
-              if (rt.lastPos != null && Math.abs((p - rt.lastPos) - CUE_CHECK_EVERY) <= 5) rt.hit += 1;
-              else rt.hit = 1;
-              rt.lastPos = p;
+              const hitAlign = Math.max(0, (p + (win ? win.w : 0) - 1) / FP_FPS);
+              const secDurHit = s.durationSec > 0 ? s.durationSec : s.refFrames / FP_FPS;
+              if (hitAlign >= secDurHit - 1.5) { rt.hit = 0; rt.lastPos = null; } // 已经贴到片尾（剩不到 1.5s）→ 不值得起跳，等下一遍
+              else {
+                if (rt.lastPos != null && Math.abs((p - rt.lastPos) - CUE_CHECK_EVERY) <= 5) rt.hit += 1;
+                else rt.hit = 1;
+                rt.lastPos = p;
+              }
             } else {
               rt.hit += 1;
             }
@@ -671,6 +690,7 @@ export function apply(ctx) {
               // 对齐位置 = 当前实时窗口最后一帧对应的参考片段位置（秒）：15fps，窗口最后一帧 = ref 第 pos+w-1 帧
               activeDanceSongAlign = s.mode === "section" ? Math.max(0, (p + (win ? win.w : 0) - 1) / FP_FPS) : 0;
               activeDanceSongAlignAt = now;
+              activeDanceSongPos0 = s.mode === "section" ? p : 0;
               log("dance song hit:", s.id, "score=" + sc.toFixed(3), s.mode === "section" ? "align=" + activeDanceSongAlign.toFixed(2) + "s" : "");
               break;
             }
@@ -791,6 +811,7 @@ export function apply(ctx) {
         danceSongs: state.danceSongs,
         dance: state.danceActive,
         danceSongScores: state.danceSongScores || {},
+        danceSongPos: state.danceSongPos || {},
         danceSongPos: danceSongLastPos || {},
         danceSongAlign: activeDanceSongAlign || 0,
       });
@@ -936,7 +957,7 @@ export function apply(ctx) {
     const watchdog = setInterval(() => {
       const now = Date.now();
       if (!state.lastFrameAt || now - state.lastFrameAt <= 1500) return;
-      if (activeDanceSong) { activeDanceSong = null; danceSongMisses = 0; activeDanceSongAlign = 0; activeDanceSongAlignAt = 0; }
+      if (activeDanceSong) { activeDanceSong = null; danceSongMisses = 0; activeDanceSongAlign = 0; activeDanceSongAlignAt = 0; activeDanceSongPos0 = 0; }
       fallbackArmed = false;
       if (danceActive) clearDance("stalled");
       if (activeCue) stopCue("stalled");
