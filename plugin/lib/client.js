@@ -281,6 +281,8 @@ window.__ModuleLoader__.load({
           if (!d) return;
           if (d.type === "play" && d.url) {
             d._recvAt = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+            // Stage 21：宿主的 play 是权威指令 —— 丢掉旧挂起项；若仍有一段在跳，syncDance 会把它重新排进队列
+            S.dancePendingSwitch = null;
             S.danceCurrent = d;
             S.dancePaused = !!d.paused; // Stage 20：停乐期间宿主换的舞段先记下，等 music 回来 resume 再显示
             if (d.songId && d.songId !== "manual") {
@@ -308,6 +310,7 @@ window.__ModuleLoader__.load({
           } else if (d.type === "stop") {
             S.danceCurrent = null;
             S.dancePaused = false;
+            S.dancePendingSwitch = null; // Stage 21：彻底收掉时旧挂起项一并作废
           }
           syncDance();
         });
@@ -513,8 +516,19 @@ window.__ModuleLoader__.load({
     /** 静音恢复/切歌后立刻重新起跳：单片段（天下第一好 Dancing Only）回片头；多片段立刻换到新路线。 */
     function restartDanceNow() {
       var d = S.danceCurrent, seq = S.danceSeq, v = S.danceEl;
+      // Stage 21：队列里挂着「待切换的新舞段」（暂停/淡出期间宿主已经换舞种或换歌）→ 直接切到它，不能重开旧片段
+      var pend = S.dancePendingSwitch;
+      if (pend && pend.url && pend.id !== S.danceClipId) {
+        S.danceCurrent = d = pend;
+        S.dancePendingSwitch = null;
+        if (seq && seq.clipId !== d.id) { S.danceSeq = null; S.danceClipId = null; } // 旧编排作废 → syncDance 走直接切换
+        S.danceVisible = true;
+        syncDance();
+        return;
+      }
       if (!d || !d.url || !S.rigOn || !S.skinOn) { syncDance(); return; }
-      if (!seq || !seq.units || !seq.units.length || !v || v.readyState < 2 || d.mode === "section") { syncDance(); return; }
+      // 编排状态必须属于当前舞段：不属于（例如舞段换了但客户端还没同步过来）→ 交给 syncDance 重新切
+      if (!seq || !seq.units || !seq.units.length || !v || v.readyState < 2 || d.mode === "section" || seq.clipId !== d.id) { syncDance(); return; }
       S.danceVisible = true;
       resetSeqForNewSong(seq);
       if (seq.singleClip) {
@@ -535,6 +549,8 @@ window.__ModuleLoader__.load({
     function restartDanceAtBoundary() {
       var seq = S.danceSeq;
       if (!seq || !seq.units || !seq.units.length) return;
+      // Stage 21：单支舞（天下第一好 Dancing Only / section）不吃「换歌边界重启」——它跟歌无关，中途拉回片头只会看着像播不全
+      if (seq.singleClip) return;
       resetSeqForNewSong(seq);
       if (seq.next && seq.next.kind !== "switch") { seq.next = null; prepBack(seq); }
     }
@@ -1025,14 +1041,24 @@ window.__ModuleLoader__.load({
     function syncDance() {
       var d = S.danceCurrent;
       var want = !!(d && d.url && S.skinOn && S.rigOn && !S.cue && !S.dancePaused); // Stage 20：🎵频谱 控整层、🕺舞蹈 也控视频舞段（关闭=隐藏视频舞）
-      if (!want) { S.dancePendingSwitch = null; hideDance(); return; }
+      // Stage 21：暂停/关闭时不再清掉挂起的新舞段（dancePendingSwitch）——恢复后还要靠它切到宿主最新指定的舞段
+      if (!want) { hideDance(); return; }
       var v = ensureDanceVideo();
       S.danceBaseOpacity = danceBaseOpacity(d);
       // Stage 19：片段绑定 → 走一次性对齐播放（不参与单元池编排 / 不抢「同舞种池」）
-      if (d.mode === "section" && d.alignSec != null) { syncSectionDance(d, v); return; }
+      if (d.mode === "section" && d.alignSec != null) { S.dancePendingSwitch = null; syncSectionDance(d, v); return; }
       S.sectionPlay = null;
-      if (S.danceClipId === d.id) {
+      // Stage 21：如果队列里挂着一个「待切换的新舞段」而当前并没有在跳（例如停乐期间宿主换了舞种，恢复时旧 danceCurrent 还是上一段）
+      // → 直接以挂起的新舞段为准切过去；若当前确实在跳，则保留挂起项，等当前片段到片尾在边界上溶接切换
+      var pend0 = S.dancePendingSwitch;
+      if (pend0 && pend0.url && pend0.id !== S.danceClipId && !(S.danceSeq && S.danceSeq.unit && S.danceVisible && S.skinOn && !S.cue)) {
+        S.danceCurrent = d = pend0;
         S.dancePendingSwitch = null;
+        S.danceBaseOpacity = danceBaseOpacity(d);
+      }
+      if (S.danceClipId === d.id) {
+        // 只有当挂起的就是当前这段（或没有挂起）才清空；挂起的若是别的舞段（宿主已换舞种/换歌）必须保留，否则会永远卡在旧片段
+        if (!(S.dancePendingSwitch && S.dancePendingSwitch.id !== d.id)) S.dancePendingSwitch = null;
         S.danceVisible = true;
         if (v.readyState >= 2) {
           if (d.units && d.units.length > 1) {
@@ -1041,6 +1067,11 @@ window.__ModuleLoader__.load({
           } else if (v.paused) {
             try { var p2 = v.play(); if (p2 && p2.catch) p2.catch(function () {}); } catch (e) {}
           }
+        }
+        // 有挂起的其它舞段 → 确保预选器把「切换」排上（旧片段片尾一到就换）
+        if (S.dancePendingSwitch && S.dancePendingSwitch.id !== S.danceClipId && S.danceSeq && (!S.danceSeq.next || S.danceSeq.next.kind !== "switch")) {
+          S.danceSeq.next = null;
+          prepBack(S.danceSeq);
         }
         return;
       }

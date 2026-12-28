@@ -326,3 +326,19 @@
   - `source=system` + 21.2s 整曲：播完 0.95s 后 pause，10s 后清；`🕺 舞蹈` 关 → 淡出到 0、开 → 恢复。
   - 备注：Harness 窗口被完全遮挡时 rAF 停摆，透明度/暂停依赖 150ms 后台定时器（Chromium 会节流），要现场看效果需窗口可见。
 
+---
+
+## 7. Stage 21：修「只跳街舞却卡在天下第一好 / 21s 播不全」（2026-12-28 已完成 ✅）
+
+- **用户反馈**：设置面板选「只跳街舞」，背景仍不断重复「天下第一好」，且 21s 片段看着播不全。
+- **根因 ①（客户端卡死旧片段）**：切舞种时新舞段先进 `S.dancePendingSwitch` 等旧片段片尾再溶接；但 `syncDance()` 顶部的 `if (S.danceClipId === d.id)` 早退分支会**无条件清空 pending**。只要排队期间发生任何一次「暂停/恢复不重开（`resume restart=0`）」「误触 🎵/🕺 开关」「SSE 重连」→ `S.danceCurrent` 已是回退后的旧片段（duo-yongchun）→ pending 被清 → 客户端永远循环旧片段；而宿主 `danceActive` 已是 `duo-hiphop`，`showDanceClip` 同 id 不重发 → 再也不会切过来。（复现：天下第一好跳到第 4~7s 停乐 3s → 暂停期间 `curl /ctl?style=hiphop` → 恢复，26s 观察客户端 `clip/seq` 始终 yongchun、host 一直 duo-hiphop。）
+- **根因 ②（单片段被边界拉回片头）**：`restartDanceAtBoundary()` 对单片段池也 `resetSeqForNewSong` → `forceRestart` 在下个单元边界 `pickNextUnit` 返回 `firstIdx=0` → 21s 播到一半（实测 idx4≈9.5s）被 swapToBack 拉回 0.0 重头播；暂停恢复的静音→BPM 跃迁边界误判都会触发，观感即「播不全/一直重复开头」。
+- **修复（`plugin/lib/client.js`）**：
+  - SSE `play` 分支：先把 `S.dancePendingSwitch = null`（新指令权威），`pause` 不再清 pending；
+  - `syncDance()`：`!want`（暂停/关闭）只 `hideDance()` 不清 pending；新增 pending0 逻辑——挂着别的舞段且当前不在跳 → 直接以 pending 为 `danceCurrent` 走直接切换；`danceClipId === d.id` 早退分支仅在「没有别的挂起舞段」时清 pending，否则保留并让 `prepBack` 排上 switch；
+  - `restartDanceNow()`：若 pending 指向别的舞段 → 采用它、作废旧 seq（`danceSeq/danceClipId=null`）→ `syncDance()` 直接切；否则校验 `seq.clipId === d.id`，不符也交 `syncDance()`；
+  - `restartDanceAtBoundary()`：`seq.singleClip` 直接 return；`stop` 事件清 pending。
+- **实测**（`/tmp/t21-repro.sh` 场景 A、`/tmp/t21-scenB.sh` 场景 B、`/tmp/t21-scenC.sh` 场景 C，CDP 逐秒读 `window.__WCDS__` + `/status`）：
+  - 场景 A（yongchun 播到 7s 切 hiphop）：pending=duo-hiphop → yongchun t=0.85→20.66 播满 → 20:54:26 溶接到 `duo-hiphop/hiphop`（seq pool 51 单元 / 10 片段），片尾没腰斩；
+  - 场景 B（停乐 3s→暂停期间切 hiphop→恢复）：恢复第 1 秒即 `clip=duo-hiphop seq=duo-hiphop/hiphop`，随后按池在 duo-hiphop → duo-hiphop-h → duo-hiphop-d → duo-hiphop-b 间正常轮换，不再回 yongchun；
+  - 场景 C（单片段播放中连发 3 次 `restart` 事件）：t 连续 0→20.66→21.2 自然回卷 idx10→0（sw 仅 +1），无中途回片头。
