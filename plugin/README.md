@@ -38,9 +38,9 @@ dsh web
   - `⚙ 设置` —— 展开设置面板：**舞蹈透明度**滑杆（0.05–0.30，记忆到 localStorage；覆盖素材自带 0.15）/ **舞种模式**（自动按节奏分档 / 只跳街舞 / 只跳芭蕾，走 `GET /ctl?style=auto|hiphop|ballet`，宿主持久化到 `~/.dsh/wcds-dance/prefs.json`，手动选舞种会立即生效、客户端仍等当前这支舞跳到片尾再溶接切入）。
 - 本地音频桥固定端口 `127.0.0.1:7891`（被占用时宿主会自动换到 7892…7900，但客户端写死 7891，所以通常单开一个 dsh 就行）。
 
-## 内置动作库（Stage 17）
+## 内置动作库（Stage 17；Stage 18 扩容）
 
-- `assets/dance/*.mp4` + `assets/dance/manifest.json` 随插件分发：街舞 5 段（25 动作单元）+ 芭蕾 5 段（26 动作单元），都是按参考角色图生成的 AI 真人双人舞（1280×720，约 10s/段）。
+- `assets/dance/*.mp4` + `assets/dance/manifest.json` 随插件分发：街舞 10 段（A–J，51 动作单元）+ 芭蕾 10 段（A–J，51 动作单元），都是按参考角色图生成的 AI 真人双人舞（1280×720，约 10s/段）。Stage 18 新增街舞 F House 律动 / G Krump / H 太空步与分离 / I 爆款 2 / J Locking，芭蕾 F Allegro 小跳 / G 分腿跳 / H Adagio 慢板控制 / I 旋转进阶 / J 大跳进阶定格。
 - 宿主启动时把内置舞段自动并入 `~/.dsh/wcds-dance/dance.json` 的运行时清单（同 id 以用户自己的登记为准），**新装用户不用跑 `wcds-dance add` 就能直接用**；`/status` 的 `builtinDances` 是本次从内置库补进的条数。
 - 想让某首常听的歌有固定专属路线：`node plugin/tools/wcds-dance.mjs bind --song <歌.mp3> --dance <舞段id>`（指纹识别到这首歌 → 固定舞段 + 按歌 id 生成专属动作路线，同歌同路线、不同歌不同路线），改完 `curl 'http://127.0.0.1:7891/ctl?reload=1'` 即可。
 

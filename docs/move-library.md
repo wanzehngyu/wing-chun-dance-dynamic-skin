@@ -219,6 +219,11 @@
 | **D** | 15s | Robot/Robocop → Pop（爆点）→ Ticking → Tutting 几何手势 → Arm Wave → Lock 定格 | Popping/Locking 机械卡点（最“激情”） |
 | ~~D~~ ✅ 已生成 `duo-hiphop-d`（10s，豆包 Seedance 2.0，5 units） | 10s | Robot 机械人 → Pop 爆点 → Tutting 埃及手 → Lock 锁定（10s 版 4 动作） | Popping/Locking 机械卡点（最“激情”） |
 | ~~E~~ ✅ 已生成 `duo-hiphop-e`（10s，豆包 Seedance 2.0，5 units） | 10s | C-Walk → 6-step 六步 → Baby Freeze → 起身转身收尾（10s 版 4 动作） | 下地 / 旋转 炸场（12-28 完成） |
+| ~~F~~ ✅ 已生成 `duo-hiphop-f`（10s，豆包 Seedance 2.0 Mini，5 units） | 10s | Jacking 推手 → Loosening 松弛甩臂 → Sidewalk 侧滑步 → Heel Toe Twist 脚跟脚尖（10s 版 4 动作） | House 律动（12-28 完成） |
+| ~~G~~ ✅ 已生成 `duo-hiphop-g`（10s，豆包 Seedance 2.0 Mini，5 units） | 10s | Chest Pop 胸口爆发 → Arm Swing 大摆臂 → Stomp 跺脚 → Point 定格指（10s 版 4 动作） | Krump 狂派力量（12-28 完成） |
+| ~~H~~ ✅ 已生成 `duo-hiphop-h`（10s，豆包 Seedance 2.0 Mini，5 units） | 10s | Moonwalk 太空步 → Side Glide 侧滑 → Body Wave 身体波浪 → Chest Isolation 胸部分离（10s 版 4 动作） | Gliding + Isolation 控制（12-28 完成） |
+| ~~I~~ ✅ 已生成 `duo-hiphop-i`（10s，豆包 Seedance 2.0 Mini，6 units） | 10s | Nae Nae 摆胯挥手 → Whip 甩手扭身 → Dab 捂脸手势 → Stanky Legg 抖腿（10s 版 4 动作） | 抖音爆款 2（12-28 完成） |
+| ~~J~~ ✅ 已生成 `duo-hiphop-j`（10s，豆包 Seedance 2.0 Mini，5 units） | 10s | Scooby Doo 摆臂收腿 → Which-a-way 指方向 → Muscle Man 秀肌肉 → Wrist Rolls 转腕指天（10s 版 4 动作） | Locking 全套进阶（12-28 完成） |
 
 ### 3.2 芭蕾 Ballet（已有 A → 再做 B/C/D，必要时 E）
 
@@ -231,6 +236,11 @@
 | ~~C~~ ✅ 已生成 `duo-ballet-c`（10s，豆包 Seedance 2.0，5 units） | 10s | Chassé 追步 → Glissade 滑步 → Pas de bourrée 三步换位 → Échappé 打开（10s 版 4 动作） | 流动连接 + 小跳 |
 | ~~D~~ ✅ 已生成 `duo-ballet-d`（10s，豆包 Seedance 2.0，5 units） | 10s | Pirouette 单腿转 → Chaînés 链式转 → Piqué arabesque → Grand jeté 大跳（10s 版 4 动作） | 旋转 + 大跳（高潮，12-28 完成） |
 | ~~E~~ ✅ 已生成 `duo-ballet-e`（10s，豆包 Seedance 2.0，6 units） | 10s | Cambré 旁弯 → Penché 俯身 → Pas de chat 猫跳 → Révérence 谢幕（10s 版 4 动作） | 表演性 / 谢幕（12-28 完成） |
+| ~~F~~ ✅ 已生成 `duo-ballet-f`（10s，豆包 Seedance 2.0 Mini，5 units） | 10s | Sauté 小跳 → Changement 五位换脚跳 → Soubresaut 并腿跳 → Assemblé 并合跳（10s 版 4 动作） | Allegro 小跳 1（12-28 完成） |
+| ~~G~~ ✅ 已生成 `duo-ballet-g`（10s，豆包 Seedance 2.0 Mini，5 units） | 10s | Sissonne fermée 闭合分腿跳 → Sissonne ouverte 打开分腿跳 → Ballonné 弹跳 → Cabriole 击腿跳（10s 版 4 动作） | Allegro 分腿跳（12-28 完成） |
+| ~~H~~ ✅ 已生成 `duo-ballet-h`（10s，豆包 Seedance 2.0 Mini，5 units） | 10s | Attitude 姿态 → Promenade 慢转 → Développé lent 慢伸腿 → Grand rond de jambe 大绕腿（10s 版 4 动作） | Adagio 慢板控制（12-28 完成） |
+| ~~I~~ ✅ 已生成 `duo-ballet-i`（10s，豆包 Seedance 2.0 Mini，5 units） | 10s | Piqué turn 上步转 → Soutenu turn 收脚转 → Attitude turn 阿蒂迪德转 → Fouetté 鞭腿转（10s 版 4 动作） | 旋转进阶（12-28 完成） |
+| ~~J~~ ✅ 已生成 `duo-ballet-j`（10s，豆包 Seedance 2.0 Mini，5 units） | 10s | Pas couru 小碎步 → Tour jeté 转身大跳 → Saut de chat 猫式大跳 → Arabesque 定格（10s 版 4 动作） | 大跳进阶与定格（12-28 完成） |
 
 ### 3.3 提示词模板（直接粘到豆包「AI 创作 → 视频」或即梦）
 
