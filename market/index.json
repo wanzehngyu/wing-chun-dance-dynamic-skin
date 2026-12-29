@@ -31,7 +31,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin",
-            "commit": "a6e1f0bb3d6929fdf2549564e72f387c060e07a2",
+            "commit": "a8ef28d7999e7061b6f473543d963676279ea4d9",
             "path": "plugin"
           },
           "engines": { "dsh": ">=0.4.0-rc.1" }
