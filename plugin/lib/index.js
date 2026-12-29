@@ -45,6 +45,8 @@ const HELPER_PREBUILT = path.join(HELPER_DIR, "prebuilt", "wcds-audio"); // 随�
 const CUES_DIR = process.env.WCDS_CUES_DIR || path.join(os.homedir(), ".dsh", "wcds-cues");
 // Stage 4：随歌换节奏的跳舞层素材目录（dance.json 登记若干条「舞段 → 自身节拍 BPM」）
 const DANCE_DIR = process.env.WCDS_DANCE_DIR || path.join(os.homedir(), ".dsh", "wcds-dance");
+// OpenCode 适配：设置后由宿主额外提供只读 HUD 页面（hud.html / client.js / hud-boot.js），不影响 DSH 默认路径
+const HUD_DIR = process.env.WCDS_HUD_DIR || "";
 // helper 运行时二进制放用户数据目录（不写 node_modules，升级/只读安装也不受影响）
 const HELPER_BIN_DIR = path.join(DANCE_DIR, "bin");
 const HELPER_BIN = path.join(HELPER_BIN_DIR, "wcds-audio");
@@ -1143,6 +1145,22 @@ export function apply(ctx) {
       }
       let url;
       try { url = new URL(req.url || "/", "http://127.0.0.1"); } catch { res.writeHead(400); res.end(); return; }
+
+      // OpenCode HUD 页面的静态资源（仅 WCDS_HUD_DIR 设置时启用；白名单文件名，避免目录穿越）
+      const hudPageReq = HUD_DIR && req.method === "GET" && (url.pathname === "/hud.html" || /^\/hud-v\d+\.html$/.test(url.pathname));
+      if (hudPageReq || (HUD_DIR && req.method === "GET" && ["/client.js", "/hud-boot.js"].includes(url.pathname))) {
+        try {
+          const file = path.join(HUD_DIR, hudPageReq ? "hud.html" : url.pathname.slice(1));
+          const data = fs.readFileSync(file);
+          const ct = url.pathname.endsWith(".html") ? "text/html; charset=utf-8" : "application/javascript; charset=utf-8";
+          res.writeHead(200, { "Content-Type": ct, "Cache-Control": "no-store" });
+          res.end(data);
+        } catch (e) {
+          res.writeHead(404, { "Content-Type": "text/plain" });
+          res.end("hud asset not found");
+        }
+        return;
+      }
 
       // P1-6：动态端口发现 + token 握手（只对白名单页面 Origin 返回；其他网站被 originAllowed/CORS 挡住读不到）
       if (url.pathname === "/handshake") {

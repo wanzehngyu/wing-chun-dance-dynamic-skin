@@ -1,0 +1,9 @@
+# OpenCode Desktop 适配插件的清单（GUI 插件 contract 1.22）
+# 本目录是独立的 OpenCode 插件，不会修改或加载 DeepSeek Harness 的插件入口。
+id = "wingchun-dance-skin"
+name = "Wing Chun Dance Dynamic Skin"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.js"
+description = "OpenCode Desktop 的音频响应动态皮肤：全屏频谱 + 低透明度双人舞背景，复用 Wing Chun Dance 的素材与原生采集组件"
+capabilities = ["process", "network", "embeds", "windows"]

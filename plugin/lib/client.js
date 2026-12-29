@@ -238,8 +238,9 @@ window.__ModuleLoader__.load({
     // 之后所有浏览器请求都带 token（宿主对带 Origin 的 /status /stream /ctl 校验，防止本机其他网页乱调）。
     var NATIVE_BASE = "";
     var NATIVE_TOKEN = "";
-    var NATIVE_PORT_START = 7891;
-    var NATIVE_PORT_TRIES = 10;
+    // OpenCode HUD 可注入 7910–7919；DSH 默认仍为 7891–7900，互不冲突
+    var NATIVE_PORT_START = (typeof window !== "undefined" && Number(window.__WCDS_PORT_START__) > 0) ? Math.floor(Number(window.__WCDS_PORT_START__)) : 7891;
+    var NATIVE_PORT_TRIES = (typeof window !== "undefined" && Number(window.__WCDS_PORT_END__) >= NATIVE_PORT_START) ? (Math.floor(Number(window.__WCDS_PORT_END__)) - NATIVE_PORT_START + 1) : 10;
 
     function nativeUrl(p) {
       if (!NATIVE_BASE) return p;
@@ -1740,7 +1741,9 @@ window.__ModuleLoader__.load({
       }
       document.body.classList.add(BODY_CLASS);
       loadPrefs();
-      try { if (localStorage.getItem("wcds_onboard_v1") !== "1") { S.onboarding = true; S.onboardStep = 0; } } catch (e) {}
+      if (!(typeof window !== "undefined" && window.__WCDS_HUD__)) {
+        try { if (localStorage.getItem("wcds_onboard_v1") !== "1") { S.onboarding = true; S.onboardStep = 0; } } catch (e) {}
+      }
       try { window.__WCDS__ = S; } catch (e) {} // 调试用：可在 DevTools 里看跳舞层状态
       startDanceTicker();
       startNative();

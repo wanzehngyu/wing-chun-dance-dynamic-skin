@@ -5,7 +5,7 @@ DeepSeek Harness（dsh）的音频响应动态皮肤插件：把电脑正在播�
 ![效果图](docs/screenshots/demo-playing.png)
 
 - npm 包名：`wing-chun-dance-dynamic-skin`
-- 宿主：DeepSeek Harness 桌面端 / dsh web（`shell.overlay` UI 插件）
+- 宿主：DeepSeek Harness 桌面端 / dsh web（`shell.overlay` UI 插件）；OpenCode Desktop ≥ 2.6.7（独立适配层 `opencode/`，不改动 dsh 入口）
 - 平台：macOS 14.2+（Apple Silicon 与 Intel 通用）
 
 ## 效果
@@ -42,6 +42,17 @@ DSH_CLI="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/d
 ```
 
 首次启动会把随包预编译的采集组件装到 `~/.dsh/wcds-dance/bin/wcds-audio` 并自检，1 秒内就绪（无需本机编译），随后系统弹「录制系统音频」和「麦克风」授权框，授权对象都是 **DeepSeek Harness**。没弹或误点拒绝：系统设置 → 隐私与安全性 → 录屏与系统录音 / 麦克风 里重新勾选。如果组件安装/启动/权限出错，右下角会常驻红色提示说明原因（不会静默失败）；`⚙ 设置` 里可看到「原生采集：正常/异常」与组件来源。
+
+### 装进 OpenCode Desktop（2.6.7+）
+
+OpenCode 使用独立的透明点击穿透 HUD 窗口叠加在内容区上方，与 DeepSeek Harness 的 `plugin/`、`~/.dsh` 数据目录和 7891–7900 端口互不干扰：
+
+```bash
+node opencode/setup.mjs   # 复制运行时并登记插件路径
+# 完全退出并重新打开 OpenCode
+```
+
+首次启用需在 OpenCode 的插件权限弹窗点「启用」。之后在 `Settings → Wing Chun Dance` 里调整舞种 / 音源 / 透明度 / 灵敏度，快捷键 `⌘⌥⇧D` 开关动态皮肤；HUD 点击穿透、不抢焦点，切到其他应用自动隐藏。数据目录 `~/.config/opencode/wcds-dance`，端口 7910–7919。细节与限制见 [`opencode/README.md`](opencode/README.md)。
 
 ### 装进 dsh web
 

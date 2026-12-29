@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wing Chun Dance HUD</title>
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      /* 注意：OpenCode 的隔离 WebView 里 background: transparent 会被当成不透明白底；用 1% alpha 才真正透出下层 */
+      background: rgba(0, 0, 0, 0.01) !important;
+    }
+    /* HUD 里只保留视觉层；操作入口在 OpenCode 的 Settings → Wing Chun Dance 中 */
+    .wcds-controls, .wcds-panel, .wcds-tip, .wcds-onboard-mask, .wcds-onboard {
+      display: none !important;
+    }
+    /* 原生视频层只负责解码播放，画面由下面的 canvas 去白底后再画出来 */
+    #wcds-dance, #wcds-dance-b, #wcds-video {
+      opacity: 0 !important;
+      visibility: hidden !important;
+      filter: none !important;
+    }
+    #wcds-key {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 0;
+      pointer-events: none;
+    }
+    #wcds-canvas { pointer-events: none; z-index: 1; }
+  </style>
+</head>
+<body>
+  <canvas id="wcds-key" aria-hidden="true"></canvas>
+  <script>
+    // OpenCode 隔离 WebView 中 CSS 透明底会被画成白底；用 JS 把根节点改成 1% 黑色 alpha 才能真透明
+    document.documentElement.style.setProperty("background", "rgba(0,0,0,0.01)", "important");
+    document.body.style.setProperty("background", "rgba(0,0,0,0.01)", "important");
+    // 独立 HUD 模式：不加载 DSH 槽位与 React 控件，只启动频谱/舞蹈客户端
+    window.__WCDS_HUD__ = true;
+    window.__WCDS_PORT_START__ = 7910;
+    window.__WCDS_PORT_END__ = 7919;
+    try { localStorage.setItem("wcds_onboard_v1", "1"); } catch (e) {}
+    window.__wcdsDef = null;
+    window.__ModuleLoader__ = {
+      load: function (def) { window.__wcdsDef = def; }
+    };
+  </script>
+  <script src="/client.js"></script>
+  <script src="/hud-boot.js"></script>
+  <script>
+    // 去白底：把 <video> 帧缩到小画布，按“离白色的距离”生成 alpha（白色→透明，人物颜色保留），
+    // 再放大画到透明 HUD 上。这样白色背景素材不会在 OpenCode 上铺一层白雾，文字仍可见。
+    (function () {
+      var keyCv = document.getElementById("wcds-key");
+      var kctx = keyCv.getContext("2d");
+      var tmp = document.createElement("canvas");
+      var tctx = tmp.getContext("2d", { willReadFrequently: true });
+      function frame() {
+        requestAnimationFrame(frame);
+        var W = window.innerWidth, H = window.innerHeight;
+        if (!W || !H) return;
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        var cw = Math.floor(W * dpr), ch = Math.floor(H * dpr);
+        if (keyCv.width !== cw || keyCv.height !== ch) { keyCv.width = cw; keyCv.height = ch; }
+        kctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        kctx.clearRect(0, 0, W, H);
+        var vids = document.querySelectorAll("video#wcds-dance, video#wcds-dance-b, video#wcds-video");
+        var tw = 480, th = Math.max(2, Math.round(tw * H / W));
+        if (tmp.width !== tw || tmp.height !== th) { tmp.width = tw; tmp.height = th; }
+        var drawn = false;
+        var op = 0.15;
+        try { if (window.__WCDS__ && typeof window.__WCDS__.opacityOverride === "number") op = window.__WCDS__.opacityOverride; } catch (e) {}
+        var fade = Math.max(0.25, Math.min(1.2, op / 0.15));
+        for (var i = 0; i < vids.length; i++) {
+          var v = vids[i];
+          if (!v || v.readyState < 2 || v.paused) continue;
+          var st = v.style;
+          if (st.display === "none") continue;
+          var inlineOp = parseFloat(st.opacity || "1");
+          if (!(inlineOp > 0.01)) continue;
+          // object-fit: cover 裁切到当前窗口比例
+          var vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+          var scale = Math.max(tw / vw, th / vh);
+          var dw = vw * scale, dh = vh * scale;
+          tctx.clearRect(0, 0, tw, th);
+          tctx.drawImage(v, (tw - dw) / 2, (th - dh) / 2, dw, dh);
+          var img = tctx.getImageData(0, 0, tw, th);
+          var d = img.data;
+          for (var p = 0; p < d.length; p += 4) {
+            var mn = Math.min(d[p], d[p + 1], d[p + 2]);
+            // 白色(255)→0；越深的颜色 alpha 越高；淡色角色也保留轮廓
+            var a = (255 - mn) * 0.50 * fade;
+            d[p + 3] = a > 255 ? 255 : a;
+          }
+          tctx.putImageData(img, 0, 0);
+          kctx.globalAlpha = Math.min(1, 0.35 + inlineOp * 3.0);
+          kctx.drawImage(tmp, 0, 0, W, H);
+          kctx.globalAlpha = 1;
+          drawn = true;
+        }
+      }
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>
