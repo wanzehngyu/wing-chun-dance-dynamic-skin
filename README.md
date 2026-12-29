@@ -21,7 +21,7 @@ DeepSeek Harness（dsh）的音频响应动态皮肤插件：把电脑正在播�
 
 - macOS **14.2 及以上**（系统输出原生采集依赖 Core Audio process tap）。
 - [DeepSeek Harness 桌面端](https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg)（推荐），或可用的 `dsh web`。
-- **Xcode Command Line Tools**：`xcode-select --install`（首次启动会用 `swiftc` 自动编译原生采集 helper）。
+- **不需要 Xcode Command Line Tools**：插件自带预编译的原生采集组件（arm64 + x86_64 通用二进制），下载即用；只有修改 Swift 源码开发时才需要 `swiftc`。
 - `ffmpeg` 仅在用命令行扩充素材 / 绑歌时需要；内置舞库开箱即用，不依赖 ffmpeg。
 
 ### 装进 DeepSeek Harness 桌面端（推荐）
@@ -36,7 +36,7 @@ DSH_CLI="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/d
 # 重新打开 DeepSeek Harness
 ```
 
-首次启动会后台编译 `plugin/native/macos/wcds-audio.swift`（约 10–30 秒），随后系统弹「录制系统音频」和「麦克风」授权框，授权对象都是 **DeepSeek Harness**。没弹或误点拒绝：系统设置 → 隐私与安全性 → 录屏与系统录音 / 麦克风 里重新勾选。
+首次启动会把随包预编译的采集组件装到 `~/.dsh/wcds-dance/bin/wcds-audio` 并自检，1 秒内就绪（无需本机编译），随后系统弹「录制系统音频」和「麦克风」授权框，授权对象都是 **DeepSeek Harness**。没弹或误点拒绝：系统设置 → 隐私与安全性 → 录屏与系统录音 / 麦克风 里重新勾选。如果组件安装/启动/权限出错，右下角会常驻红色提示说明原因（不会静默失败）；`⚙ 设置` 里可看到「原生采集：正常/异常」与组件来源。
 
 ### 装进 dsh web
 
@@ -64,7 +64,7 @@ dsh web
 
 ### 手机外放测试（换到 MacBook 时）
 
-1. 按「安装」装好插件并重启 DeepSeek Harness；终端里 `swiftc --version` 有输出（没有就先 `xcode-select --install`）。
+1. 按「安装」装好插件并重启 DeepSeek Harness；打开右下角 `⚙ 设置`，确认「原生采集：正常 · 组件：随包预编译」。
 2. 打开 App，确认系统设置里 DeepSeek Harness 已获「麦克风」权限。
 3. 手机音量调到 50–70%，放在电脑旁 30–50cm 外放音乐。
 4. 看右下角音源按钮：显示 `🎚 音源：自动 · 🎤` 即已切到麦克风；想强制走麦克风就点按钮切到「麦克风」。

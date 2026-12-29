@@ -49,6 +49,8 @@ window.__ModuleLoader__.load({
       ".wcds-tip { position: fixed; right: 16px; bottom: 48px; z-index: 60; max-width: 340px; padding: 6px 10px; border-radius: 8px; background: rgba(0,0,0,.72); color: #fff; font: 12px/1.4 var(--dsw-font-family, system-ui, sans-serif); pointer-events: none; }",
       ".wcds-panel { position: fixed; right: 16px; bottom: 52px; z-index: 61; display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(0,0,0,.72); color: #fff; font: 500 12px/1.3 var(--dsw-font-family, system-ui, sans-serif); pointer-events: auto; }",
       ".wcds-row { display: flex; align-items: center; gap: 8px; }",
+      ".wcds-tip-error { background: rgba(127,29,29,.92); pointer-events: auto; max-width: 420px; white-space: normal; }",
+      ".wcds-status-row { font-size: 11px; opacity: .85; flex-wrap: wrap; }",
       ".wcds-row input[type=range] { width: 130px; accent-color: #38bdf8; }",
       ".wcds-row select { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.3); border-radius: 6px; padding: 2px 6px; font: inherit; }"
     ].join("\n");
@@ -61,6 +63,10 @@ window.__ModuleLoader__.load({
       nativeReady: false,
       nativeBands: null,
       nativeSrc: "system",
+      nativeStatus: "",      // Stage 25：宿主原生采集状态 running | starting | building | error | unsupported（/status?brief=1 轮询）
+      nativeError: "",       // Stage 25：宿主返回的失败原因（启动超时 / 缺 helper / 权限问题），UI 必须明示
+      helper: null,          // Stage 25：{ mode: "prebuilt"|"compiled"|"existing", version, bin }
+      nativePoll: 0,         // Stage 25：2s 轮询定时器
       desiredSource: "auto", // 'auto' | 'system' | 'mic'
       video: null,         // cue 视频元素（懒创建）
       cueId: null,
@@ -212,9 +218,27 @@ window.__ModuleLoader__.load({
     // ---------------- 原生音频桥（宿主 lib/index.js 提供的 127.0.0.1:7891） ----------------
     var NATIVE_BASE = "http://127.0.0.1:7891";
 
+    // Stage 25：轮询宿主轻量状态（?brief=1 不含几百 KB 的 dances 清单），把原生采集的失败原因暴露到 UI
+    function pollNativeStatus() {
+      try {
+        fetch(NATIVE_BASE + "/status?brief=1").then(function (r) { return r.json(); }).then(function (j) {
+          if (!j) return;
+          var changed = (j.status !== S.nativeStatus) || ((j.error || "") !== S.nativeError);
+          S.nativeStatus = j.status || "";
+          S.nativeError = j.error || "";
+          S.helper = j.helper || null;
+          if (changed) bump();
+        }).catch(function () {});
+      } catch (e) {}
+    }
+
     function startNative() {
       if (S.es || typeof EventSource === "undefined") return;
       loadMoves();
+      if (!S.nativePoll) {
+        pollNativeStatus();
+        S.nativePoll = setInterval(pollNativeStatus, 2000);
+      }
       try {
         var es = new EventSource(NATIVE_BASE + "/stream");
         S.es = es;
@@ -1610,6 +1634,13 @@ window.__ModuleLoader__.load({
         title: "原生采集不可用时的回退：用浏览器的屏幕共享抓系统音频（会弹 Chrome 共享弹窗）",
         onClick: startLive
       }, S.mode === "live" ? "🎧 断开系统音频" : "🎧 接入系统音频（共享）");
+      // Stage 25：原生采集未就绪/出错时的明示提示（错误常驻，不自动消失）
+      var nativeErr = S.nativeStatus === "error" ? (S.nativeError || "原生音频采集启动失败") : (S.nativeError || "");
+      var nativePending = (S.nativeStatus === "building" || S.nativeStatus === "starting") && !nativeOn;
+      var nativeBanner = nativeErr
+        ? h("div", { className: "wcds-tip wcds-tip-error", title: nativeErr }, "⚠ 原生音频采集不可用：" + nativeErr + (nativeOn ? "" : "（可点「接入系统音频（共享）」临时回退）"))
+        : (nativePending ? h("div", { className: "wcds-tip" }, S.nativeStatus === "building" ? "⏳ 正在准备原生音频采集组件…" : "⏳ 正在启动原生音频采集…") : null);
+      var helperLabel = S.helper && S.helper.mode ? (S.helper.mode === "prebuilt" ? "随包预编译 · 无需 Xcode CLT" : (S.helper.mode === "compiled" ? "本机源码编译" : "已有运行时二进制")) : "未准备";
       var curOp = S.opacityOverride > 0 ? S.opacityOverride : (S.danceBaseOpacity || 0.15);
       // 传字符串，避免渲染出重复的小数位
       curOp = Math.round(curOp * 100) / 100;
@@ -1630,7 +1661,12 @@ window.__ModuleLoader__.load({
             h("option", { value: "vogue" }, "只跳 Voguing 编舞"),
             h("option", { value: "yongchun" }, "天下第一好 Dancing Only")
           )
-        )
+        ),
+        h("div", { className: "wcds-row wcds-status-row" },
+          h("span", null, "原生采集：" + (S.nativeStatus === "running" ? "正常" : (S.nativeStatus === "unsupported" ? "当前系统不支持" : (S.nativeStatus === "error" ? "异常" : (S.nativeStatus === "building" ? "准备中" : (S.nativeStatus === "starting" ? "启动中" : "未知")))))),
+          h("span", null, "· 组件：" + helperLabel + (S.helper && S.helper.version ? "（" + S.helper.version + "）" : ""))
+        ),
+        (S.nativeStatus === "error" && nativeErr) ? h("div", { className: "wcds-status-row", style: { color: "#fca5a5" } }, "⚠ " + nativeErr) : null
       ) : null;
       return h(React.Fragment, null,
         settingsPanel,
@@ -1655,7 +1691,8 @@ window.__ModuleLoader__.load({
             onClick: function () { S.showSettings = !S.showSettings; bump(); }
           }, S.showSettings ? "⚙ 收起设置" : "⚙ 设置")
         ),
-        (!S.showSettings && S.status) ? h("div", { className: "wcds-tip" }, S.status) : null
+        nativeBanner,
+        (!S.showSettings && !nativeErr && S.status) ? h("div", { className: "wcds-tip" }, S.status) : null
       );
     }
 

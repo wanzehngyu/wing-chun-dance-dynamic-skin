@@ -23,7 +23,7 @@
  *
  * 目前原生采集只在 macOS 上启用（Windows 需要另写 WASAPI loopback helper）。
  */
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, spawnSync } from "node:child_process";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -40,10 +40,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const HELPER_DIR = path.join(PLUGIN_ROOT, "native", "macos");
 const HELPER_SRC = path.join(HELPER_DIR, "wcds-audio.swift");
-const HELPER_BIN = path.join(HELPER_DIR, "bin", "wcds-audio");
+const HELPER_PREBUILT = path.join(HELPER_DIR, "prebuilt", "wcds-audio"); // 随包分发的通用二进制（arm64 + x86_64），最终用户无需 Xcode CLT
 const CUES_DIR = process.env.WCDS_CUES_DIR || path.join(os.homedir(), ".dsh", "wcds-cues");
 // Stage 4：随歌换节奏的跳舞层素材目录（dance.json 登记若干条「舞段 → 自身节拍 BPM」）
 const DANCE_DIR = process.env.WCDS_DANCE_DIR || path.join(os.homedir(), ".dsh", "wcds-dance");
+// helper 运行时二进制放用户数据目录（不写 node_modules，升级/只读安装也不受影响）
+const HELPER_BIN_DIR = path.join(DANCE_DIR, "bin");
+const HELPER_BIN = path.join(HELPER_BIN_DIR, "wcds-audio");
 // cue 匹配参数：live 特征 15fps（每 2 帧取 1），窗口 3s，至少 2s 数据才开始匹配，每 1s 匹配一次
 const CUE_WINDOW_FRAMES = 45;
 const CUE_MIN_FRAMES = 30;
@@ -81,30 +84,105 @@ function originAllowed(origin) {
   return false;
 }
 
-/** 二进制不存在或比源码旧 → 用 swiftc 重新编译（异步，不阻塞插件加载）。 */
-function ensureHelperBinary() {
+function helperStatM(p) { try { return fs.statSync(p).mtimeMs; } catch { return 0; } }
+
+/** 快速自检：二进制能否在本机执行（不初始化音频、不触发权限弹窗）。 */
+function probeHelper(bin) {
+  try {
+    const r = spawnSync(bin, ["--version"], { timeout: 2500, encoding: "utf8" });
+    if (r.error) return { ok: false, error: r.error.message };
+    const out = String(r.stdout || "").trim();
+    if (r.status === 0 && /wcds-audio/i.test(out)) return { ok: true, version: out.split("\n")[0] };
+    return { ok: false, error: (String(r.stderr || "").trim() || ("exit " + r.status)).slice(0, 200) };
+  } catch (e) { return { ok: false, error: String(e && e.message ? e.message : e) }; }
+}
+
+/** 把随包预编译的通用二进制原子地装到 ~/.dsh/wcds-dance/bin/wcds-audio（不依赖 Xcode CLT）。 */
+function installPrebuiltHelper() {
+  fs.mkdirSync(HELPER_BIN_DIR, { recursive: true });
+  const tmp = HELPER_BIN + ".tmp-" + process.pid + "-" + Date.now();
+  fs.copyFileSync(HELPER_PREBUILT, tmp);
+  fs.chmodSync(tmp, 0o755);
+  fs.renameSync(tmp, HELPER_BIN);
+  try { const st = fs.statSync(HELPER_PREBUILT); fs.utimesSync(HELPER_BIN, st.atime, st.mtime); } catch {}
+}
+
+/** 现场编译源码（开发模式 / 没有预编译二进制时的兜底）。 */
+function compileHelper(swiftc) {
   return new Promise((resolve, reject) => {
-    try {
-      if (fs.existsSync(HELPER_BIN) && fs.existsSync(HELPER_SRC)) {
-        const binM = fs.statSync(HELPER_BIN).mtimeMs;
-        const srcM = fs.statSync(HELPER_SRC).mtimeMs;
-        if (binM >= srcM) return resolve(HELPER_BIN);
-      }
-    } catch {}
-    try {
-      fs.mkdirSync(path.dirname(HELPER_BIN), { recursive: true });
-    } catch {}
-    const swiftc = fs.existsSync("/usr/bin/swiftc") ? "/usr/bin/swiftc" : "swiftc";
+    fs.mkdirSync(HELPER_BIN_DIR, { recursive: true });
+    const tmp = HELPER_BIN + ".build-" + process.pid + "-" + Date.now();
     log("compiling native helper with", swiftc);
-    execFile(swiftc, ["-O", HELPER_SRC, "-o", HELPER_BIN], { timeout: 180000 }, (err, _stdout, stderr) => {
+    execFile(swiftc, ["-O", HELPER_SRC, "-o", tmp], { timeout: 180000 }, (err, _stdout, stderr) => {
       if (err) {
+        try { fs.unlinkSync(tmp); } catch {}
         reject(new Error("swiftc 编译失败：" + (stderr ? String(stderr).slice(-400) : err.message)));
-      } else {
-        log("native helper compiled ->", HELPER_BIN);
-        resolve(HELPER_BIN);
+        return;
       }
+      try { fs.chmodSync(tmp, 0o755); fs.renameSync(tmp, HELPER_BIN); resolve(HELPER_BIN); }
+      catch (e) { reject(e); }
     });
   });
+}
+
+/**
+ * 选择并准备原生 helper（不阻塞插件加载）：
+ *   1. 普通用户：直接用随包预编译通用二进制（arm64 + x86_64）→ 拷贝到 ~/.dsh/wcds-dance/bin/wcds-audio 并自检；不需要 Xcode CLT。
+ *   2. 开发模式：源码比预编译二进制新（>2s）且本机有 swiftc → 用源码现场编译验证；编译失败再回退预编译。
+ *   3. 没有预编译二进制（比如裁剪安装）→ 有 swiftc 就现场编译；否则抛出明确错误给 UI。
+ * 返回 { bin, mode: "prebuilt"|"compiled"|"existing", version }。
+ */
+async function ensureHelperBinary() {
+  fs.mkdirSync(HELPER_BIN_DIR, { recursive: true });
+  const hasSrc = fs.existsSync(HELPER_SRC);
+  const hasPre = fs.existsSync(HELPER_PREBUILT);
+  const swiftc = fs.existsSync("/usr/bin/swiftc") ? "/usr/bin/swiftc" : null;
+  const srcM = hasSrc ? helperStatM(HELPER_SRC) : 0;
+  const preM = hasPre ? helperStatM(HELPER_PREBUILT) : 0;
+  const runtimeM = helperStatM(HELPER_BIN);
+  const devNewer = hasSrc && hasPre && srcM > preM + 2000;
+
+  // 1) 开发模式：源码更新且装了 swiftc → 编译
+  if (devNewer && swiftc) {
+    try {
+      await compileHelper(swiftc);
+      const pr = probeHelper(HELPER_BIN);
+      if (pr.ok) { log("native helper compiled ->", HELPER_BIN); return { bin: HELPER_BIN, mode: "compiled", version: pr.version }; }
+      log("compiled helper probe failed:", pr.error);
+    } catch (e) { log("compile failed, fallback to prebuilt:", String(e && e.message ? e.message : e)); }
+  }
+
+  // 2) 运行时目录里已有可用的二进制，且不比「应使用的来源」旧
+  const wantM = Math.max(preM, devNewer ? 0 : srcM);
+  if (runtimeM && runtimeM >= wantM && fs.existsSync(HELPER_BIN)) {
+    const pr = probeHelper(HELPER_BIN);
+    if (pr.ok) return { bin: HELPER_BIN, mode: hasPre && runtimeM >= preM ? "prebuilt" : "existing", version: pr.version };
+  }
+
+  // 3) 随包预编译通用二进制（最终用户主路径）
+  if (hasPre) {
+    try {
+      if (!fs.existsSync(HELPER_BIN) || runtimeM < preM - 1000) installPrebuiltHelper();
+      const pr = probeHelper(HELPER_BIN);
+      if (pr.ok) { log("native helper ready (prebuilt universal) ->", HELPER_BIN, pr.version); return { bin: HELPER_BIN, mode: "prebuilt", version: pr.version }; }
+      log("prebuilt helper probe failed:", pr.error);
+    } catch (e) { log("install prebuilt helper failed:", String(e && e.message ? e.message : e)); }
+  }
+
+  // 4) 源码现场编译兜底
+  if (swiftc && hasSrc) {
+    await compileHelper(swiftc);
+    const pr = probeHelper(HELPER_BIN);
+    if (pr.ok) { log("native helper compiled ->", HELPER_BIN); return { bin: HELPER_BIN, mode: "compiled", version: pr.version }; }
+    throw new Error("编译出的原生 helper 无法运行：" + pr.error);
+  }
+
+  // 5) 最后看运行时目录里的旧二进制能不能用
+  if (fs.existsSync(HELPER_BIN)) {
+    const pr = probeHelper(HELPER_BIN);
+    if (pr.ok) return { bin: HELPER_BIN, mode: "existing", version: pr.version };
+  }
+  throw new Error("没有可用的原生采集 helper：未找到随包预编译二进制，也没有 swiftc。请安装 Xcode Command Line Tools（xcode-select --install）后重启 DeepSeek Harness。");
 }
 
 export function apply(ctx) {
@@ -113,6 +191,8 @@ export function apply(ctx) {
     const state = {
       status: "starting", // starting | building | running | error | unsupported
       error: "",
+      helper: { mode: "", version: "", bin: "" }, // 原生 helper 准备情况（prebuilt / compiled / existing）
+      helperBootTimer: null,
       source: "system", // helper 实际在用的源（帧里带的 src）
       desiredSource: "auto", // 用户选的源：auto | system | mic
       rms: 0,
@@ -247,12 +327,34 @@ export function apply(ctx) {
       setTimeout(() => { try { if (c.exitCode === null) c.kill("SIGKILL"); } catch {} }, 800);
     }
 
-    function startHelper() {
+    function startHelper(binPath) {
       if (state.disposed) return;
       state.status = "starting";
       state.error = "";
-      const c = spawn(HELPER_BIN, ["--watch-pid", String(process.pid)], { stdio: ["pipe", "pipe", "pipe"] });
+      const bin = binPath || HELPER_BIN;
+      if (state.helperBootTimer) { clearTimeout(state.helperBootTimer); state.helperBootTimer = null; }
+      let sawFrame = false;
+      let c;
+      try {
+        c = spawn(bin, ["--watch-pid", String(process.pid)], { stdio: ["pipe", "pipe", "pipe"] });
+      } catch (e) {
+        state.status = "error";
+        state.error = "原生采集 helper 启动失败：" + (e && e.message ? e.message : e);
+        log(state.error);
+        return;
+      }
       state.child = c;
+      // 自检：6 秒内必须收到第一帧合法频谱，否则明确报错（不静默停在 starting）
+      state.helperBootTimer = setTimeout(() => {
+        if (state.child !== c || state.disposed) return;
+        state.helperBootTimer = null;
+        if (!sawFrame) {
+          state.status = "error";
+          state.error = "原生采集 helper 启动超时（6 秒内没有收到频谱帧）。请检查系统设置 → 隐私与安全性里的「录屏与系统录音 / 麦克风」权限后重启 DeepSeek Harness。";
+          log(state.error);
+          try { c.kill("SIGKILL"); } catch {}
+        }
+      }, 6000);
 
       let buf = "";
       c.stdout.setEncoding("utf8");
@@ -266,6 +368,10 @@ export function apply(ctx) {
           let frame;
           try { frame = JSON.parse(line); } catch { continue; }
           if (!frame || !Array.isArray(frame.bands)) continue;
+          if (!sawFrame) {
+            sawFrame = true;
+            if (state.helperBootTimer) { clearTimeout(state.helperBootTimer); state.helperBootTimer = null; }
+          }
           state.status = "running";
           state.error = "";
           state.source = frame.src || "system";
@@ -334,19 +440,21 @@ export function apply(ctx) {
         for (const l of lines) if (l.trim()) log("helper:", l.trim());
       });
       c.on("error", (e) => {
+        if (state.helperBootTimer) { clearTimeout(state.helperBootTimer); state.helperBootTimer = null; }
         state.status = "error";
         state.error = "helper 启动失败：" + e.message;
         log(state.error);
       });
       c.on("exit", (code, sig) => {
+        if (state.helperBootTimer) { clearTimeout(state.helperBootTimer); state.helperBootTimer = null; }
         if (state.child === c) state.child = null;
         if (state.disposed) return;
         log("helper exited", code, sig);
         state.status = "error";
-        state.error = "helper 退出了（code=" + code + " signal=" + sig + "），稍后重试…";
+        if (!state.error) state.error = "helper 退出了（code=" + code + " signal=" + sig + "），稍后重试…";
         if (state.restartCount < 5) {
           state.restartCount += 1;
-          state.restartTimer = setTimeout(() => { state.restartTimer = null; startHelper(); }, 1500);
+          state.restartTimer = setTimeout(() => { state.restartTimer = null; startHelper(bin); }, 1500);
         }
       });
       try { c.stdin.write("source " + state.desiredSource + "\n"); } catch {}
@@ -361,7 +469,12 @@ export function apply(ctx) {
       }
       state.status = "building";
       ensureHelperBinary()
-        .then(() => { if (!state.disposed) startHelper(); })
+        .then((info) => {
+          if (state.disposed) return;
+          state.helper = { mode: info.mode, version: info.version || "", bin: info.bin || HELPER_BIN };
+          log("helper selected:", info.mode, info.version || "", "->", info.bin);
+          startHelper(info.bin);
+        })
         .catch((e) => {
           state.status = "error";
           state.error = String(e && e.message ? e.message : e);
@@ -890,12 +1003,13 @@ export function apply(ctx) {
       const payload = "event: " + event + "\ndata: " + JSON.stringify(obj) + "\n\n";
       for (const res of clients) { try { res.write(payload); } catch {} }
     }
-    function statusJson() {
-      return JSON.stringify({
+    function statusJson(brief) {
+      const obj = {
         plugin: PLUGIN_ID,
         ok: state.status === "running",
         status: state.status,
         error: state.error,
+        helper: state.helper,
         source: state.source,
         desiredSource: state.desiredSource,
         rms: state.rms,
@@ -920,7 +1034,13 @@ export function apply(ctx) {
         danceSongScores: state.danceSongScores || {},
         danceSongPos: danceSongLastPos || {},
         danceSongAlign: activeDanceSongAlign || 0,
-      });
+      };
+      if (brief) {
+        // 轻量轮询用：去掉体积大的清单/单元/匹配明细（dances 带 units 有几百 KB）
+        delete obj.dances; delete obj.danceSongs; delete obj.danceSongPos;
+        delete obj.danceSongScores; delete obj.cueScores; delete obj.tempo; delete obj.dance;
+      }
+      return JSON.stringify(obj);
     }
 
     // ---------- 3. HTTP 服务 ----------
@@ -960,7 +1080,7 @@ export function apply(ctx) {
       }
       if (url.pathname === "/status") {
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-        res.end(statusJson());
+        res.end(statusJson(url.searchParams.get("brief") === "1"));
         return;
       }
       if (url.pathname === "/ctl") {

@@ -320,6 +320,12 @@ func startMic(_ emitter: Emitter) -> Bool {
 
 // MARK: - main
 
+// --version：快速自检（不初始化音频，不触发权限弹窗），供宿主确认二进制可执行
+if CommandLine.arguments.contains("--version") {
+    print("wcds-audio 1")
+    exit(0)
+}
+
 // 关掉 App Nap 的定时器节流，后台静默时也能稳定 30Hz 心跳
 let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "WCDS audio capture")
 

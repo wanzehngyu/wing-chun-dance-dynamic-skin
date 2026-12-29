@@ -1,6 +1,8 @@
 # wcds-audio —— 原生音频采集 helper（macOS 14.2+）
 
-「Wing Chun Dance Dynamic Skin」的原生采集小工具。插件宿主 `lib/index.js` 启动时若 `bin/wcds-audio` 不存在或旧于 `.swift` 源码，会用 `swiftc -O` 自动编译（`bin/` 不进 git）。
+「Wing Chun Dance Dynamic Skin」的原生采集小工具。仓库 `prebuilt/wcds-audio` 是随包分发的通用二进制（arm64 + x86_64，ad-hoc 签名，211KB）；插件宿主启动时优先把它装到 `~/.dsh/wcds-dance/bin/wcds-audio` 并用 `--version` 自检，**不依赖 Xcode Command Line Tools**。
+
+仅开发模式下（`.swift` 比 `prebuilt/` 新 2 秒以上）且本机有 `/usr/bin/swiftc` 时，宿主会用源码现场编译；编译失败则回退预编译版本。没有预编译二进制时才会走 swiftc 兜底，两者都没有则宿主报明确错误、UI 常驻红条提示。
 
 ## 两路音源
 
@@ -32,6 +34,7 @@ source mic
 
 ```
 wcds-audio [--watch-pid <pid>]
+wcds-audio --version        # 输出 "wcds-audio 1"（不初始化音频、不触发权限弹窗），供宿主自检
 ```
 
 `--watch-pid` 每 2 秒检查父进程是否存活，退出时自动结束，避免孤儿进程。日志走 stderr。
@@ -42,12 +45,19 @@ wcds-audio [--watch-pid <pid>]
 - 首次用麦克风时弹「麦克风」授权框。
 - 被拒绝时 helper 仍运行，但对应音源为 0；到 系统设置 → 隐私与安全性 → 录屏与系统录音 / 麦克风 重新勾选。
 
-## 手动编译与测试
+## 本地开发编译 / 更新预编译二进制
+
+改完 `wcds-audio.swift` 后需重新生成通用二进制并提交（否则新装用户拿不到改动）：
 
 ```bash
 cd plugin/native/macos
-swiftc -O wcds-audio.swift -o bin/wcds-audio
-./bin/wcds-audio | head -5      # 另开窗口放歌
+swiftc -O -target arm64-apple-macos14.2 wcds-audio.swift -o /tmp/wcds-arm64
+swiftc -O -target x86_64-apple-macos14.2 wcds-audio.swift -o /tmp/wcds-x86_64
+lipo -create /tmp/wcds-arm64 /tmp/wcds-x86_64 -output prebuilt/wcds-audio
+chmod 755 prebuilt/wcds-audio && codesign --force --sign - prebuilt/wcds-audio
+prebuilt/wcds-audio --version
 ```
+
+单独调试：`./prebuilt/wcds-audio | head -5`（另开窗口放歌）。发布正式版前仍需用 Developer ID 签名并公证（目前为 ad-hoc 签名）。
 
 Windows 暂无 WASAPI helper（宿主在非 darwin 平台标记 `unsupported`，客户端回退 `getDisplayMedia`）。
