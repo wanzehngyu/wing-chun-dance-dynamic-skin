@@ -10,7 +10,7 @@
 
 `plugin/assets/dance/*.mp4`、`docs/ref-*.png`、`docs/duo-first-frame.png` 等视觉素材：
 
-- 舞蹈视频由项目作者使用 AI 视频生成工具（Google Flow / 即梦 Seedance 等）生成，
+- 舞蹈视频由项目作者使用 AI 视频生成工具生成，
   动作提示词与生成流程记录在 `docs/google-flow-*-prompts.md`、`docs/move-library.md`。
 - 两个卡通主角的参考图是在本项目内为演示目的制作/使用的 Q 版形象，
   造型风格分别参考了 DeepSeek 与 OpenAI 的公开吉祥物元素（蓝发耳机卫衣男生 / 银白头盔机器人）。

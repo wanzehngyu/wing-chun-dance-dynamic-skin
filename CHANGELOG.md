@@ -4,11 +4,11 @@
 
 - **OpenCode Desktop 适配**：新增独立 `opencode/` 适配层（OpenCode ≥ 2.6.7 Rune GUI 插件）：`node opencode/setup.mjs` 一键安装，复用同一套音频宿主、41 段舞蹈素材与频谱/双人舞渲染；透明无边框点击穿透的原生 HUD 窗口（`opencode/native/hud-window`，WKWebView）叠加在 OpenCode 主窗口上方，白底素材用 canvas 逐帧去白底；仅 OpenCode 前台时显示并自动跟随窗口，切到其他应用自动隐藏；`Settings → Wing Chun Dance` 提供舞种/音源/透明度/灵敏度/状态诊断，`⌘⌥⇧D` 开关。端口 7910–7919、数据目录 `~/.config/opencode/wcds-dance`，与 dsh 的 `plugin/`、`~/.dsh`、7891–7900 完全隔离，不影响 DSH 功能。
 - **静态 HUD 路由**：`plugin/lib/index.js` 新增 `WCDS_HUD_DIR` 白名单静态路由（`/hud.html`、`/client.js`、`/hud-boot.js`），仅在 OpenCode 适配运行时设置；`plugin/lib/client.js` 支持 `window.__WCDS_PORT_START__/END__` 与 `window.__WCDS_HUD__`（跳过引导、只挂视觉层），dsh 默认行为不变。
-- **仓库清理**：`.gitignore` 补充本地开发素材（`/天下第一好素材/`、根目录参考视频），不随 clone/push/pull 同步；历史提交中既有的文件仍留在 git 历史，不影响本地使用。
+- **仓库清理**：`.gitignore` 补充本地开发素材（根目录参考视频），不随 clone/push/pull 同步；历史提交中既有的文件仍留在 git 历史，不影响本地使用。
 
 ## 0.5.0 — 2026-12-29
 
-首个面向分发的初版（元旦 demo 候选）。
+首个面向分发的初版。
 
 - **开箱即用**：随包分发预编译通用二进制 helper（arm64 + x86_64，无需 Xcode Command Line Tools），安装到 `~/.dsh/wcds-dance/bin/`，`--version` 自检 + 首帧 6 秒超时诊断。
 - **素材体积**：41 段内置舞蹈视频统一压到 960×540 / H.264 CRF 28，插件体积从 ~110MB 降到 ~33–45MB；启动不预加载全部舞段。
