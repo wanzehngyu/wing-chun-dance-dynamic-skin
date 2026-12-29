@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "title": { "en": "Wing Chun Dance Dynamic Skin", "zh": "咏春舞动动态皮肤" },
+  "description": { "en": "Audio-reactive dynamic skin for DeepSeek Harness", "zh": "DeepSeek Harness 的音频响应动态皮肤插件" },
+  "metadata": {
+    "categories": { "appearance": { "title": { "en": "Appearance", "zh": "外观与主题" } } },
+    "labels": {
+      "music-reactive": { "title": { "en": "Music reactive", "zh": "音乐响应" } },
+      "visualizer": { "title": { "en": "Visualizer", "zh": "频谱可视化" } },
+      "dance": { "title": { "en": "Dance", "zh": "舞蹈背景" } }
+    },
+    "sortKeys": { "github_stars": { "title": { "en": "GitHub stars", "zh": "GitHub Stars" }, "order": "desc" } }
+  },
+  "plugins": [
+    {
+      "name": "wing-chun-dance-dynamic-skin",
+      "title": { "en": "Wing Chun Dance Dynamic Skin", "zh": "咏春舞动动态皮肤" },
+      "description": {
+        "en": "Full-screen 64-band spectrum + low-opacity AI dance duo background synced to system audio or mic input. Auto BPM style picking (hiphop/ballet), K-pop, Voguing & Duo dance, 41 clips, native macOS capture with no Xcode CLT required.",
+        "zh": "全屏 64 段实时频谱 + 低透明度双人 AI 舞蹈背景，跟随系统输出或麦克风（手机外放）音乐；自动按 BPM 选街舞/芭蕾，另含 K-pop、Voguing、天下第一好共 41 段舞蹈；macOS 原生采集，无需 Xcode Command Line Tools。"
+      },
+      "icon": "icons/wcds.svg",
+      "author": "zhengyu-wan",
+      "homepage": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin#readme",
+      "repository": { "url": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin", "directory": "plugin" },
+      "metadata": { "category": "appearance", "labels": ["music-reactive", "visualizer", "dance"], "sortKeys": { "github_stars": null } },
+      "versions": [
+        {
+          "version": "0.5.0",
+          "publishTimestamp": 1798518680,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin",
+            "commit": "a6e1f0bb3d6929fdf2549564e72f387c060e07a2",
+            "path": "plugin"
+          },
+          "engines": { "dsh": ">=0.4.0-rc.1" }
+        }
+      ]
+    }
+  ]
+}
