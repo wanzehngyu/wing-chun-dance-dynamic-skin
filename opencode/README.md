@@ -7,7 +7,7 @@
 | 入口 | `plugin/`（DSH 插件） | `opencode/`（OpenCode GUI 插件） |
 | 数据目录 | `~/.dsh/wcds-dance` | `~/.config/opencode/wcds-dance` |
 | 本机音频桥端口 | 7891–7900 | 7910–7919 |
-| 操作入口 | 页面右下角控件 / `⚙ 设置` | `Settings → Wing Chun Dance`，快捷键 `⌘⌥⇧D` 开关 HUD |
+| 操作入口 | 页面右下角控件 / `⚙ 设置` | 顶部菜单 **OpenCode → 设置 → 左侧栏 Wing Chun Dance**，快捷键 `⌘⌥⇧D` 开关 HUD |
 
 ## 效果
 
@@ -38,7 +38,7 @@ node opencode/setup.mjs
 
 - 打开 OpenCode，透明频谱和双人舞会自动出现在主窗口上；因为它不抢焦点，可以正常在下面打字和点击。
 - 首次若 HUD 没有出现：确认已点过插件启用弹窗，并查看 `~/.config/opencode/wcds-dance/host.log` / OpenCode 日志。
-- `Settings → Wing Chun Dance`：
+- **设置入口（与 DSH 不同，重点）**：OpenCode 的 HUD 是点击穿透层，画面上没有按钮。请点 macOS 顶部菜单栏 **OpenCode → 设置**，在设置窗口左侧栏拉到最下面点 **Wing Chun Dance**（位于「浏览器」下面、「实验」上面）：
   - 动态皮肤 HUD 显示 / 隐藏；
   - 舞种模式（自动 / 街舞 / 芭蕾 / K-pop / Voguing / 天下第一好 Dancing Only）；
   - 音源（自动 / 系统输出 / 麦克风）；
@@ -66,4 +66,4 @@ node opencode/setup.mjs
 - 只适配 macOS（OpenCode Desktop 2.6.7 实测）；透明窗口 helper 为 macOS 原生（arm64）。
 - 窗口以 0.45s 间隔轮询跟随 OpenCode 主窗口，快速拖动时可能有轻微延迟；OpenCode 最小化或切到别的应用时 HUD 自动隐藏。
 - 更改透明度会重建一次 HUD 窗口（约 1–2 秒重新加载），不是实时渐变。
-- 未实现 OpenCode 内 HUD 控件交互（鼠标穿透），所有设置都在 `Settings → Wing Chun Dance` 或快捷键完成。
+- 未实现 OpenCode 内 HUD 控件交互（鼠标穿透），所有设置都在顶部菜单 **OpenCode → 设置 → 左侧栏 Wing Chun Dance** 或快捷键完成。

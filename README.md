@@ -52,7 +52,14 @@ node opencode/setup.mjs   # 复制运行时并登记插件路径
 # 完全退出并重新打开 OpenCode
 ```
 
-首次启用需在 OpenCode 的插件权限弹窗点「启用」。之后在 `Settings → Wing Chun Dance` 里调整舞种 / 音源 / 透明度 / 灵敏度，快捷键 `⌘⌥⇧D` 开关动态皮肤；HUD 点击穿透、不抢焦点，切到其他应用自动隐藏。数据目录 `~/.config/opencode/wcds-dance`，端口 7910–7919。细节与限制见 [`opencode/README.md`](opencode/README.md)。
+首次启用需在 OpenCode 的插件权限弹窗点「启用」。
+
+**设置入口和 DeepSeek Harness 不一样**（OpenCode 的 HUD 是点击穿透的，画面上没有可点的控件）：
+
+- **OpenCode**：点 macOS 顶部菜单栏 **OpenCode → 设置** → 在设置窗口左侧栏拉到最下面点 **Wing Chun Dance**（在「浏览器」下面、「实验」上面），里面是开关、舞种、音源、透明度、灵敏度、刷新状态、重载 HUD；全局开关快捷键 `⌘⌥⇧D`。
+- **DeepSeek Harness**：在 DSH 页面右下角控件 / `⚙ 设置` 里调整，不用进系统菜单。
+
+HUD 点击穿透、不抢焦点，切到其他应用自动隐藏；数据目录 `~/.config/opencode/wcds-dance`，端口 7910–7919。细节与限制见 [`opencode/README.md`](opencode/README.md)。
 
 ### 装进 dsh web
 
