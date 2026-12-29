@@ -188,7 +188,7 @@ export function apply(ctx) {
     let lastTempoSilentAt = 0; // 上一个 inactive 节拍快照的时间
     const SONG_BOUNDARY_WINDOW_MS = 20000;
     const BOUNDARY_SILENCE_MS = 1200;
-    // Stage 17/23：用户在设置面板里选的舞种偏好（auto | hiphop | ballet | yongchun | kpop），持久化到 DANCE_DIR/prefs.json
+    // Stage 17/23：用户在设置面板里选的舞种偏好（auto | hiphop | ballet | yongchun | kpop | vogue），持久化到 DANCE_DIR/prefs.json
     let stylePref = "auto";
     const danceSongRuntime = new Map(); // songId -> { hit, cooldownUntil }
     const tempoTracker = createTempoTracker({
@@ -532,7 +532,7 @@ export function apply(ctx) {
       // 读取设置面板持久化的舞种偏好
       try {
         const pr = JSON.parse(fs.readFileSync(path.join(DANCE_DIR, "prefs.json"), "utf8"));
-        if (pr && ["auto", "hiphop", "ballet", "yongchun", "kpop"].includes(pr.stylePref)) stylePref = pr.stylePref;
+        if (pr && ["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(pr.stylePref)) stylePref = pr.stylePref;
       } catch {}
       const songsList = [];
       for (const s of manifest.songs || []) {
@@ -593,7 +593,7 @@ export function apply(ctx) {
       return stylePref !== "auto" ? stylePref : tempoStyle(curStyle);
     }
     function setStylePref(v) {
-      if (!["auto", "hiphop", "ballet", "yongchun", "kpop"].includes(v)) return;
+      if (!["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(v)) return;
       if (stylePref === v) return;
       stylePref = v; pendingStyle = null;
       try {
@@ -631,7 +631,7 @@ export function apply(ctx) {
         const d = pickStyleDance(want, prevId);
         if (d) return d;
         // 舞种还没判定（BPM 未测准）：先保持上一段带 style 的舞段，等 BPM 测准后再切；没有才在带 style 的舞段里轮换
-        // Stage 23：auto 分档只走 hiphop / ballet，K-pop 不参与 auto（只在用户显式选「只跳 K-pop」时进池），避免节奏未判准时随机冒出 K-pop
+        // Stage 23/24：auto 分档只走 hiphop / ballet，K-pop / Voguing 不参与 auto（只在用户显式选对应舞种时进池），避免节奏未判准时随机冒出
         const styled = dances.filter((x) => x.style === "hiphop" || x.style === "ballet");
         if (styled.length) {
           if (prev && prev.style) return prev;
@@ -971,7 +971,7 @@ export function apply(ctx) {
         }
         if (url.searchParams.get("reload") === "1") { loadCues(); loadDances(); }
         const styleArg = url.searchParams.get("style");
-        if (styleArg && ["auto", "hiphop", "ballet", "yongchun", "kpop"].includes(styleArg)) setStylePref(styleArg);
+        if (styleArg && ["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(styleArg)) setStylePref(styleArg);
         const cueArg = url.searchParams.get("cue");
         if (cueArg === "stop") stopCue("manual");
         else if (cueArg) { const c = cues.find((x) => x.id === cueArg); if (c) startCue(c, 1); }

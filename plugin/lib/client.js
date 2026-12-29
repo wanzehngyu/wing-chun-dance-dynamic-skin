@@ -82,7 +82,7 @@ window.__ModuleLoader__.load({
       dancePaused: false,  // Stage 20：宿主判定音乐暂停/静音 → 舞蹈淡出定格（保留状态），音乐回来再淡入
       danceSeq: null,      // 动作单元编排状态：{ clipId, units, tier, lastUnit, prevUnit, idx, unit, rate, flip, pending }
       opacityOverride: 0,  // Stage 17：设置面板里调的舞蹈透明度（0 = 用素材自带 0.15；否则 0.05–0.30 覆盖）
-      stylePref: "auto",   // Stage 17/23：设置面板里的舞种模式 auto | hiphop | ballet | yongchun（天下第一好 Dancing Only）| kpop（K-pop 编舞；和宿主 /ctl?style= 同步）
+      stylePref: "auto",   // Stage 17/23：设置面板里的舞种模式 auto | hiphop | ballet | yongchun（天下第一好 Dancing Only）| kpop（K-pop 编舞）| vogue（Voguing 编舞；和宿主 /ctl?style= 同步）
       showSettings: false, // 设置面板是否展开
       danceTicker: 0,      // 后台定时器（rAF 停摆时接管跳舞层淡入淡出/换段）
       lastPaintAt: 0,      // 上次 rAF paint 的时间戳
@@ -228,7 +228,7 @@ window.__ModuleLoader__.load({
                 bump();
               }
               S.dances = (j && Array.isArray(j.dances)) ? j.dances : [];
-              if (j && ["auto", "hiphop", "ballet", "yongchun", "kpop"].includes(j.stylePref) && j.stylePref !== S.stylePref) {
+              if (j && ["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(j.stylePref) && j.stylePref !== S.stylePref) {
                 S.stylePref = j.stylePref;
                 try { localStorage.setItem("wcds_stylePref", j.stylePref); } catch (e) {}
               }
@@ -1143,11 +1143,11 @@ window.__ModuleLoader__.load({
       bump();
     }
     function setStylePref(v) {
-      if (!["auto", "hiphop", "ballet", "yongchun", "kpop"].includes(v)) v = "auto";
+      if (!["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(v)) v = "auto";
       S.stylePref = v;
       try { localStorage.setItem("wcds_stylePref", v); } catch (e) {}
       try { fetch(NATIVE_BASE + "/ctl?style=" + encodeURIComponent(v)).catch(function () {}); } catch (e) {}
-      setStatus("舞种模式：" + (v === "auto" ? "自动（按歌曲节奏分档）" : v === "hiphop" ? "只跳街舞" : v === "ballet" ? "只跳芭蕾" : v === "kpop" ? "只跳 K-pop 编舞" : "只跳天下第一好（Dancing Only）"));
+      setStatus("舞种模式：" + (v === "auto" ? "自动（按歌曲节奏分档）" : v === "hiphop" ? "只跳街舞" : v === "ballet" ? "只跳芭蕾" : v === "kpop" ? "只跳 K-pop 编舞" : v === "vogue" ? "只跳 Voguing 编舞" : "只跳天下第一好（Dancing Only）"));
       bump();
     }
     function loadPrefs() {
@@ -1155,7 +1155,7 @@ window.__ModuleLoader__.load({
         var op = Number(localStorage.getItem("wcds_opacity") || 0);
         if (op >= 0.05 && op <= 0.30) S.opacityOverride = Math.round(op * 100) / 100;
         var sp = localStorage.getItem("wcds_stylePref");
-        if (["auto", "hiphop", "ballet", "yongchun", "kpop"].includes(sp)) S.stylePref = sp;
+        if (["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(sp)) S.stylePref = sp;
       } catch (e) {}
     }
 
@@ -1627,6 +1627,7 @@ window.__ModuleLoader__.load({
             h("option", { value: "hiphop" }, "只跳街舞"),
             h("option", { value: "ballet" }, "只跳芭蕾"),
             h("option", { value: "kpop" }, "只跳 K-pop 编舞"),
+            h("option", { value: "vogue" }, "只跳 Voguing 编舞"),
             h("option", { value: "yongchun" }, "天下第一好 Dancing Only")
           )
         )
@@ -1650,7 +1651,7 @@ window.__ModuleLoader__.load({
           h("button", {
             className: "wcds-btn",
             type: "button",
-            title: "设置：舞蹈透明度、舞种模式（自动 / 只街舞 / 只芭蕾 / 只 K-pop / 天下第一好）",
+            title: "设置：舞蹈透明度、舞种模式（自动 / 只街舞 / 只芭蕾 / 只 K-pop / 只 Voguing / 天下第一好）",
             onClick: function () { S.showSettings = !S.showSettings; bump(); }
           }, S.showSettings ? "⚙ 收起设置" : "⚙ 设置")
         ),

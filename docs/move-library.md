@@ -390,3 +390,25 @@
 - **跨片段进场（新）**：`pickNextUnit` 的跨片段候选只取另一支舞的**片头单元**（按片段平均能量分档 + 避开最近两支 + 姿态相似度挑哪支/是否镜像），同片段仍物理连续 → 每支舞从单元 0 跳满到片尾（K-pop 8s 整支）。
 - **实测**：kpop 45s：h→g→a→j→d→e 每支完整 8s、0 次 pause；停乐 4.6s pause；街舞 11.2s 切 kpop → 当前 hiphop-f 播满 10.04s 边界后切 kpop-f(4.1s)→e→d 各自跳满。
 - **体积**：插件安装目录 91M（du；逻辑 ~85MB）：hiphop 25.5M / ballet 30.0M / kpop 23.5M / yongchun 5.2M / 代码+manifest ~0.6M；运行数据 `~/.dsh/wcds-dance` 21M（含 clips 19M 用户副本）。
+
+## 11. Stage 24：Voguing 舞种入内置库（9/10 段，C 待重生成）（2026-12-29）
+
+- **素材**：根目录 `vogue/` 10 段（Google Flow / Veo，1280×720 24fps + AAC）按画面识别映射 A–J → 转 30fps / 1280×720 / crf20 / `-an` → `plugin/assets/dance/duo-vogue-{a,b,d,e,f,g,h,i,j}.mp4`（9 段约 18.9MB）。
+
+| id | 内容（按画面识别） | 源文件后缀 | 时长 | 单元数 |
+| --- | --- | --- | --- | --- |
+| duo-vogue-a | 台步开场 Runway Walk | 54911c6a | 8.0s | 4 |
+| duo-vogue-b | 手部画框 Hands / Frames | 3a0c44f1 | 8.0s | 4 |
+| —（未入池） | 画框下潜 Boxes & Dips | c72c4724 | 8.0s | — |
+| duo-vogue-d | 五连 Pose 5-Count | de87ca2f | 8.0s | 4 |
+| duo-vogue-e | 蹲走 Duckwalk | b7c0670b | 8.0s | 4 |
+| duo-vogue-f | 旋身走秀 Catwalk & Spin | 45ed9ddc | 8.0s | 4 |
+| duo-vogue-g | 手指手腕 Fingers & Wrists | e869a840 | 8.0s | 4 |
+| duo-vogue-h | 地面造型 Floor Pose | 89ce98a7 | 8.0s | 4 |
+| duo-vogue-i | 慢板后仰 Dramatic Dip | 56a9fd10 | 8.0s | 4 |
+| duo-vogue-j | 谢幕定格 Finale | 93dac49b | 8.0s | 4 |
+
+- **C 段问题（AI 道具幻觉）**：`Two_mascots_dancing_in_studio_c72c4724.mp4` 约 1.3–5.1s 在两人身上叠加了跟随身体移动的实体白色矩形框（`draw a box in the air` 被画成真框），1.5–2.3s 手掌变灰色板子；干净段开头 ~1.2s / 结尾 ~2.8s，不足 3s 切不出动作单元 → 不入池；需按强化版 C prompt（明确禁止出现实体方框/白框/灰板/画框，手保持空手可见）重生成后补入。
+- **代码**：宿主/客户端舞种列表加 `vogue`；设置面板新增「只跳 Voguing 编舞」；auto 分档仍 hiphop/ballet（`styled` 过滤限定，Voguing 不随机混入 auto）。
+- **实测**：vogue 连续 60s：b→j→f→e→d→b→g→j→a，每支都从单元 0 顺着跳满 4 单元（8s），0 次 pause、无中途切走；街舞 13.4s 下拉切 vogue → 当前 hiphop-j 播满到 24.0s 边界切 vogue-f→a→e→d→b 各整支；停乐 4s 内 pause（vis=false）；恢复 resume/restart 从 vogue-e 片头重开整支→d 0→8s。
+- **体积**：vogue 9 段 18.9MB（每段 1.9–2.3MB）。
