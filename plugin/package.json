@@ -28,6 +28,7 @@
     "tools/wcds-cue.mjs",
     "tools/wcds-dance.mjs",
     "lib/tempo.js",
+    "lib/moves.json",
     "assets/dance/manifest.json",
     "assets/dance/*.mp4"
   ],

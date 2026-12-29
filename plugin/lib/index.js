@@ -557,7 +557,7 @@ export function apply(ctx) {
         } catch (e) { log("dance song 加载失败", s && s.id, e && e.message); }
       }
       danceSongs = songsList;
-      danceDefault = typeof manifest.default === "string" && manifest.default ? manifest.default : "rotate";
+      danceDefault = typeof manifest.default === "string" && manifest.default ? manifest.default : ((manifest.dances || manifest.clips || []).length ? "rotate" : "auto"); // 新装（没有用户 dance.json）默认 auto：按 BPM 自动选舞种
       state.dances = dances.map((d) => ({ id: d.id, title: d.title, opacity: d.opacity, style: d.style, reuse: !!d.reuse, url: d.url, units: d.units }));
       state.danceSongs = danceSongs.map((s) => ({ id: s.id, title: s.title, dance: s.dance, threshold: s.threshold, mode: s.mode }));
       danceSongRuntime.clear();
