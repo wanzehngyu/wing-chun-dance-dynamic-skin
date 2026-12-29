@@ -10,7 +10,7 @@
 
 - npm 包名：`wing-chun-dance-dynamic-skin`
 - 宿主：DeepSeek Harness 桌面端 / dsh web（`shell.overlay` UI 插件）；OpenCode Desktop ≥ 2.6.7（独立适配层 `opencode/`，不改动 dsh 入口）
-- 平台：macOS 14.2+（Apple Silicon 与 Intel 通用）
+- 平台：macOS 14.2+（Apple Silicon 与 Intel 通用）；Windows 10/11（DeepSeek Harness 桌面端，原生采集走 WASAPI）
 
 ## 叠甲
 
@@ -23,7 +23,7 @@
 
 - **实时频谱**：全屏底层 canvas，64 段对数频段（30Hz–16kHz），跟随音乐实时跳动。
 - **舞蹈背景**：频谱下方低透明度的双人卡通舞蹈视频（默认 0.15，可在设置里调 0.05–0.30），不挡字闪烁；每支舞从片头跳到片尾，动作单元之间按姿态与拍点衔接。
-- **音源自适应**：自动优先电脑系统输出；系统安静而麦克风有声音时自动切到麦克风（手机外放也能收）；也可手动选「系统输出 / 麦克风」。macOS 原生采集。
+- **音源自适应**：自动优先电脑系统输出；系统安静而麦克风有声音时自动切到麦克风（手机外放也能收）；也可手动选「系统输出 / 麦克风」。macOS 与 Windows 均支持原生采集（Windows 走 WASAPI loopback，同样不需要屏幕共享弹窗）。
 - **启停联动**：音乐停 → 舞蹈淡出定格；音乐恢复 / 切歌 → 淡入并按新歌重新编排；长时间无声才收起。
 - **舞种**：自动模式按节奏在街舞（≥120 BPM）/ 芭蕾（≤100 BPM）之间选；也可锁定 K-pop、Voguing、天下第一好 Dancing Only。内置 41 段 AI 双人舞（191 个动作单元）。
 - **首次使用引导**：第一次打开自动弹出 3 步引导（权限 → 放歌测试 → 音源选择），之后可在设置里重看。
@@ -35,9 +35,10 @@
 ### 前置条件
 
 - macOS **14.2 及以上**（系统输出原生采集依赖 Core Audio process tap）。
+- Windows **10/11**（系统输出原生采集走 WASAPI loopback，随包自带预编译 helper，无需安装运行库）。
 - [DeepSeek Harness 桌面端](https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg)（推荐），或可用的 `dsh web`；dsh `>= 0.4.0-rc.1`。
-- **不需要 Xcode Command Line Tools**：插件自带预编译的原生采集组件（arm64 + x86_64 通用二进制），下载即用。
-- `ffmpeg` 仅在「设置里导入自己的舞段/绑歌」或命令行扩充素材时需要；内置舞库开箱即用，不依赖 ffmpeg。
+- **不需要 Xcode Command Line Tools**：插件自带预编译的原生采集组件（macOS 为 arm64 + x86_64 通用二进制，Windows 为 .NET Framework 4.8 编译的 exe），下载即用。
+- `ffmpeg` 仅在「设置里导入自己的舞段/绑歌」或命令行扩充素材时需要（macOS `brew install ffmpeg`，Windows `winget install Gyan.FFmpeg`）；内置舞库开箱即用，不依赖 ffmpeg。
 
 ### 装进 DeepSeek Harness 桌面端（推荐）
 
@@ -54,7 +55,21 @@ DSH_CLI="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/d
 
 首次启动会把随包预编译的采集组件装到 `~/.dsh/wcds-dance/bin/wcds-audio` 并自检，1 秒内就绪（无需本机编译），随后系统弹「录制系统音频」和「麦克风」授权框，授权对象都是 **DeepSeek Harness**。没弹或误点拒绝：系统设置 → 隐私与安全性 → 录屏与系统录音 / 麦克风 里重新勾选。如果组件安装/启动/权限出错，右下角会常驻红色提示说明原因（不会静默失败）；`⚙ 设置` 里可看到「原生采集：正常/异常」与组件来源。
 
-### 装进 OpenCode Desktop（2.6.7+）
+**Windows（PowerShell）：**
+
+```powershell
+git clone https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin.git
+cd wing-chun-dance-dynamic-skin
+
+# 先打开一次 DeepSeek Harness 桌面端再完全退出（初始化 %USERPROFILE%\.dsh\profiles\desktop）
+$DSH_CLI = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"
+& $DSH_CLI plugin --profile desktop add "$PWD\plugin"
+# 重新打开 DeepSeek Harness
+```
+
+Windows 首次启动会把随包的 `wcds-audio.exe` 装到 `%USERPROFILE%\.dsh\wcds-dance\bin\` 并自检，用 WASAPI loopback 采集默认播放设备的声音（外放、耳机都行，不需要屏幕共享弹窗，也不需要录屏权限）；如果音乐在别的输出设备上播放，把它切到系统默认播放设备即可。若系统主音量调得很低，helper 会自动做增益补偿。
+
+### 装进 OpenCode Desktop（2.6.7+，目前仅 macOS）
 
 OpenCode 使用独立的透明点击穿透 HUD 窗口叠加在内容区上方，与 DeepSeek Harness 的 `plugin/`、`~/.dsh` 数据目录和 7891–7900 端口互不干扰：
 
@@ -126,12 +141,12 @@ node plugin/tools/wcds-dance.mjs list
 ## 技术原理
 
 ```
-系统音频 / 麦克风 → Swift helper（Core Audio / AVAudioEngine）→ 64 段对数频谱 + rms
+系统音频 / 麦克风 → 原生 helper（macOS：Swift Core Audio / AVAudioEngine；Windows：C# WASAPI）→ 64 段对数频谱 + rms
   → Node 宿主（本机 HTTP/SSE 桥 7891–7900）：启停门控、节拍估计、歌曲指纹、舞种与舞段调度
   → 页面客户端：canvas 频谱 + 低透明度双人舞 <video> 层
 ```
 
-- **音频采集**：Swift helper 采集系统输出或麦克风，2048 点 FFT + Hann 窗得到 64 个对数频段（30Hz–16kHz）。`auto` 按电平自动在系统输出与麦克风间切换；原生不可用时回退浏览器 `getDisplayMedia`。
+- **音频采集**：macOS 用 Swift helper（Core Audio / AVAudioEngine），Windows 用 C# WASAPI helper（算法与 macOS 版一致）；采集系统输出或麦克风，2048 点 FFT + Hann 窗得到 64 个对数频段（30Hz–16kHz）。`auto` 按电平自动在系统输出与麦克风间切换；原生不可用时回退浏览器 `getDisplayMedia`。
 - **启停与换歌**：中高频能量做 EMA 平滑与滞回门限（带 400ms/900ms 去抖和 2.4s 保持），静音时暂停并淡出定格，持续无声则收起；检测到 ≥1.2s 静音间隙或 BPM 跃迁视为换歌，重新选舞并编排。
 - **节拍与舞种**：从谱通量 onset 估计 BPM 与下一拍时间；取最近约 12s 的 BPM 中位数，≥120 选街舞、≤100 选芭蕾，切换需稳定 3.5s。K-pop、Voguing 仅手动选择。
 - **动作切分与编排**：离线把每段视频按运动低谷切成 0.8–2.4s 动作单元，记录能量和首尾姿态；播放时每首歌生成固定路线，片段内顺序播放，跨片段按能量档与首尾姿态相似度选下一段，速率对齐整拍，双 `<video>` 预载溶接避免闪烁。
@@ -150,8 +165,8 @@ node plugin/tools/wcds-dance.mjs list
 
 ## 已知限制
 
-- 原生采集目前仅 macOS 14.2+；Windows 尚未实现 WASAPI helper，会回退浏览器共享音频（`dsh web` 也可用屏幕共享回退）。
-- 设置页「导入舞段 / 绑定歌曲」需要本机安装 `ffmpeg`（`brew install ffmpeg`）；仅使用内置舞段或命令行已有绑定不需要 ffmpeg。
+- 原生采集支持 macOS 14.2+ 与 Windows 10/11（DeepSeek Harness 桌面端）；OpenCode 适配层目前仅 macOS。Windows 用 WASAPI loopback 抓默认播放设备（经过系统主音量，已做增益补偿；系统静音时为 0），音乐不在默认输出设备时请切换默认设备。
+- 设置页「导入舞段 / 绑定歌曲」需要本机安装 `ffmpeg`（macOS `brew install ffmpeg`，Windows `winget install Gyan.FFmpeg`）；仅使用内置舞段或命令行已有绑定不需要 ffmpeg。
 - 手机外放靠笔记本麦克风拾音：环境嘈杂或手机离得远时，建议手动切「麦克风」、靠近一些并调高「音源灵敏度」。
 - 公共分发前请阅读 [`NOTICE.md`](NOTICE.md)：舞蹈素材为 AI 生成，两个角色的参考图借用了 DeepSeek / OpenAI 吉祥物元素，仅按个人学习/演示定位提供，正式上架建议替换为原创形象。
 - dsh 预览版若调整 `shell.overlay` 槽位或主题属性，插件可能需跟进（当前按 dsh 0.4.0-rc.1 测试）。
@@ -165,6 +180,7 @@ wing-chun-dance-dynamic-skin/
 │  ├─ lib/                     index.js 宿主 / client.js 客户端 / fp.js 指纹 / tempo.js 节拍 / moves.json 骨骼舞库
 │  ├─ assets/dance/            内置舞蹈视频（~30MB）+ manifest.json
 │  ├─ native/macos/            Swift helper 源码 + prebuilt/wcds-audio 通用二进制
+│  ├─ native/win32/            C# WASAPI helper 源码 + prebuilt/wcds-audio.exe（.NET Framework 4.8）
 │  ├─ tools/                   wcds-dance.mjs / wcds-cue.mjs
 │  └─ test/                    单元测试
 ├─ market/                     插件市场索引 index.json + 图标

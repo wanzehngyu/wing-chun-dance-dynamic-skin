@@ -72,7 +72,7 @@ function writeManifest(dir, m) {
 function decodeAudio(file) {
   const args = ["-v", "error", "-i", file, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"];
   const r = spawnSync("ffmpeg", args, { maxBuffer: 1024 * 1024 * 1024 });
-  if (r.error) throw new Error("找不到 ffmpeg 或执行失败：" + r.error.message + "（brew install ffmpeg）");
+  if (r.error) throw new Error("找不到 ffmpeg 或执行失败：" + r.error.message + "（macOS：brew install ffmpeg；Windows：winget install Gyan.FFmpeg）");
   if (r.status !== 0) throw new Error("ffmpeg 解码失败：" + String(r.stderr || "").slice(-300));
   const buf = r.stdout;
   const n = Math.floor(buf.length / 4);

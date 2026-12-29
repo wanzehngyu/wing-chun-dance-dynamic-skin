@@ -36,6 +36,10 @@
     "assets/dance/manifest.json",
     "assets/dance/*.mp4",
     "native/macos/prebuilt/wcds-audio",
+    "native/win32/wcds-audio.cs",
+    "native/win32/build.ps1",
+    "native/win32/README.md",
+    "native/win32/prebuilt/wcds-audio.exe",
     "LICENSE",
     "CHANGELOG.md",
     "assets/icon.svg"

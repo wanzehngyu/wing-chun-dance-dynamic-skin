@@ -15,7 +15,7 @@ test("package.json 基础元数据完整", () => {
   assert.equal(pkg.license, "MIT");
   assert.ok(pkg.author);
   assert.ok(pkg.description);
-  for (const f of ["lib/index.js", "lib/client.js", "lib/fp.js", "lib/tempo.js", "lib/moves.json", "native/macos/prebuilt/wcds-audio", "assets/dance/manifest.json", "cordis.patch.yml"]) {
+  for (const f of ["lib/index.js", "lib/client.js", "lib/fp.js", "lib/tempo.js", "lib/moves.json", "native/macos/prebuilt/wcds-audio", "native/win32/prebuilt/wcds-audio.exe", "assets/dance/manifest.json", "cordis.patch.yml"]) {
     assert.ok(pkg.files.includes(f), "files missing: " + f);
   }
 });
@@ -47,4 +47,17 @@ test("随包原生 helper 存在且可自检（macOS）", { skip: process.platfo
     assert.match(lipo.stdout, /arm64/);
     assert.match(lipo.stdout, /x86_64/);
   }
+});
+
+test("随包原生 helper 存在且可自检（Windows）", { skip: process.platform !== "win32" }, () => {
+  const bin = path.join(ROOT, "native/win32/prebuilt/wcds-audio.exe");
+  assert.ok(fs.existsSync(bin));
+  const r = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 8000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /wcds-audio 1/);
+  const head = Buffer.alloc(2);
+  const fd = fs.openSync(bin, "r");
+  fs.readSync(fd, head, 0, 2, 0);
+  fs.closeSync(fd);
+  assert.equal(head.toString("latin1"), "MZ", "应该是 Windows PE 可执行文件");
 });

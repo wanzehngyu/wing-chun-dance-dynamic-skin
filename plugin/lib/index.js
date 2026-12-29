@@ -39,9 +39,11 @@ const MAX_PORT_TRIES = 10;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
-const HELPER_DIR = path.join(PLUGIN_ROOT, "native", "macos");
-const HELPER_SRC = path.join(HELPER_DIR, "wcds-audio.swift");
-const HELPER_PREBUILT = path.join(HELPER_DIR, "prebuilt", "wcds-audio"); // 随包分发的通用二进制（arm64 + x86_64），最终用户无需 Xcode CLT
+const IS_WIN = process.platform === "win32";
+const HELPER_DIR = path.join(PLUGIN_ROOT, "native", IS_WIN ? "win32" : "macos");
+const HELPER_EXE = IS_WIN ? "wcds-audio.exe" : "wcds-audio";
+const HELPER_SRC = path.join(HELPER_DIR, IS_WIN ? "wcds-audio.cs" : "wcds-audio.swift");
+const HELPER_PREBUILT = path.join(HELPER_DIR, "prebuilt", HELPER_EXE); // 随包分发：macOS 通用二进制（arm64 + x86_64）/ Windows .NET exe，最终用户无需 Xcode CLT
 const CUES_DIR = process.env.WCDS_CUES_DIR || path.join(os.homedir(), ".dsh", "wcds-cues");
 // Stage 4：随歌换节奏的跳舞层素材目录（dance.json 登记若干条「舞段 → 自身节拍 BPM」）
 const DANCE_DIR = process.env.WCDS_DANCE_DIR || path.join(os.homedir(), ".dsh", "wcds-dance");
@@ -49,7 +51,7 @@ const DANCE_DIR = process.env.WCDS_DANCE_DIR || path.join(os.homedir(), ".dsh", 
 const HUD_DIR = process.env.WCDS_HUD_DIR || "";
 // helper 运行时二进制放用户数据目录（不写 node_modules，升级/只读安装也不受影响）
 const HELPER_BIN_DIR = path.join(DANCE_DIR, "bin");
-const HELPER_BIN = path.join(HELPER_BIN_DIR, "wcds-audio");
+const HELPER_BIN = path.join(HELPER_BIN_DIR, HELPER_EXE);
 let PLUGIN_VERSION = "";
 try { PLUGIN_VERSION = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version || ""; } catch {}
 // cue 匹配参数：live 特征 15fps（每 2 帧取 1），窗口 3s，至少 2s 数据才开始匹配，每 1s 匹配一次
@@ -141,7 +143,7 @@ async function ensureHelperBinary() {
   fs.mkdirSync(HELPER_BIN_DIR, { recursive: true });
   const hasSrc = fs.existsSync(HELPER_SRC);
   const hasPre = fs.existsSync(HELPER_PREBUILT);
-  const swiftc = fs.existsSync("/usr/bin/swiftc") ? "/usr/bin/swiftc" : null;
+  const swiftc = !IS_WIN && fs.existsSync("/usr/bin/swiftc") ? "/usr/bin/swiftc" : null;
   const srcM = hasSrc ? helperStatM(HELPER_SRC) : 0;
   const preM = hasPre ? helperStatM(HELPER_PREBUILT) : 0;
   const runtimeM = helperStatM(HELPER_BIN);
@@ -187,6 +189,7 @@ async function ensureHelperBinary() {
     const pr = probeHelper(HELPER_BIN);
     if (pr.ok) return { bin: HELPER_BIN, mode: "existing", version: pr.version };
   }
+  if (IS_WIN) throw new Error("没有可用的原生采集 helper：未找到随包预编译的 Windows 版本（native/win32/prebuilt/wcds-audio.exe）。请确认插件包完整后重启 DeepSeek Harness。");
   throw new Error("没有可用的原生采集 helper：未找到随包预编译二进制，也没有 swiftc。请安装 Xcode Command Line Tools（xcode-select --install）后重启 DeepSeek Harness。");
 }
 
@@ -377,7 +380,9 @@ export function apply(ctx) {
         state.helperBootTimer = null;
         if (!sawFrame) {
           state.status = "error";
-          state.error = "原生采集 helper 启动超时（6 秒内没有收到频谱帧）。请检查系统设置 → 隐私与安全性里的「录屏与系统录音 / 麦克风」权限后重启 DeepSeek Harness。";
+          state.error = IS_WIN
+            ? "原生采集 helper 启动超时（6 秒内没有收到频谱帧）。请检查 Windows「设置 → 隐私和安全性 → 麦克风」的桌面应用访问权限以及默认播放/录音设备后重启 DeepSeek Harness。"
+            : "原生采集 helper 启动超时（6 秒内没有收到频谱帧）。请检查系统设置 → 隐私与安全性里的「录屏与系统录音 / 麦克风」权限后重启 DeepSeek Harness。";
           log(state.error);
           try { c.kill("SIGKILL"); } catch {}
         }
@@ -490,9 +495,9 @@ export function apply(ctx) {
     }
 
     function bootNative() {
-      if (process.platform !== "darwin") {
+      if (process.platform !== "darwin" && !IS_WIN) {
         state.status = "unsupported";
-        state.error = "原生采集目前只支持 macOS（Windows 还没写 WASAPI helper）；可用“接入系统音频”回退";
+        state.error = "原生采集目前只支持 macOS 与 Windows；当前系统可用“接入系统音频”回退";
         return;
       }
       state.status = "building";
@@ -1109,7 +1114,7 @@ export function apply(ctx) {
     }
     function decodeHeader(v) { try { return decodeURIComponent(String(v || "")); } catch { return String(v || ""); } }
     function toolEnv() {
-      const PATH = (process.env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin") + ":/opt/homebrew/bin:/usr/local/bin";
+      const PATH = IS_WIN ? (process.env.PATH || "") : (process.env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin") + ":/opt/homebrew/bin:/usr/local/bin";
       return Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: "1", PATH });
     }
     function hasFfmpeg() {
@@ -1228,7 +1233,7 @@ export function apply(ctx) {
           try {
             const body = await readBody(req, 120 * 1024 * 1024);
             if (!body.length) throw new Error("没有收到视频数据");
-            if (!hasFfmpeg()) throw new Error("本机未安装 ffmpeg，无法切分动作单元（安装：brew install ffmpeg；内置 41 段舞段不需要）");
+            if (!hasFfmpeg()) throw new Error("本机未安装 ffmpeg，无法切分动作单元（安装：" + (IS_WIN ? "winget install Gyan.FFmpeg" : "brew install ffmpeg") + "；内置 41 段舞段不需要）");
             const title = decodeHeader(req.headers["x-wcds-title"]).trim().slice(0, 60) || "导入舞段";
             let id = decodeHeader(req.headers["x-wcds-id"]).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
             if (!id) id = "user-" + Date.now().toString(36);
@@ -1255,7 +1260,7 @@ export function apply(ctx) {
           try {
             const body = await readBody(req, 80 * 1024 * 1024);
             if (!body.length) throw new Error("没有收到音频数据");
-            if (!hasFfmpeg()) throw new Error("本机未安装 ffmpeg，无法解码歌曲生成指纹（安装：brew install ffmpeg）");
+            if (!hasFfmpeg()) throw new Error("本机未安装 ffmpeg，无法解码歌曲生成指纹（安装：" + (IS_WIN ? "winget install Gyan.FFmpeg" : "brew install ffmpeg") + "）");
             const danceId = String(req.headers["x-wcds-dance"] || "");
             if (!danceId || !dances.find((d) => d.id === danceId)) throw new Error("请选择一个存在的舞段");
             const title = decodeHeader(req.headers["x-wcds-title"]).trim().slice(0, 60) || "导入歌曲";

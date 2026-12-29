@@ -7,9 +7,13 @@ DeepSeek Harness 的音频响应动态皮肤：界面底层 64 段实时频谱 +
 ## 安装
 
 ```bash
-# 桌面端（推荐）
+# 桌面端（推荐，macOS）
 DSH_CLI="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
 "$DSH_CLI" plugin --profile desktop add "$(pwd)/plugin"
+
+# 桌面端（Windows PowerShell）
+# $DSH_CLI = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"
+# & $DSH_CLI plugin --profile desktop add "$PWD\plugin"
 
 # web
 dsh plugin --profile web add "$(pwd)/plugin"
@@ -28,6 +32,7 @@ dsh plugin --profile web add "$(pwd)/plugin"
 | `lib/moves.json` | 程序化 2D 骨骼舞动作库（街舞/芭蕾各 14 段，兜底用） |
 | `assets/dance/` | 内置 41 段舞蹈视频（960×540 H.264，共 ~30MB）+ `manifest.json`（41 段 / 191 个动作单元，含起止时间、能量、首尾姿态向量） |
 | `native/macos/` | Swift 原生采集 helper 源码 + `prebuilt/wcds-audio` 预编译通用二进制（arm64 + x86_64，ad-hoc 签名） |
+| `native/win32/` | Windows 原生采集 helper：C#（WASAPI loopback / 麦克风）源码 + `prebuilt/wcds-audio.exe`（.NET Framework 4.8），另含 `build.ps1` 与说明 |
 | `tools/wcds-dance.mjs` | 命令行：`add / analyze / bind / unbind / default / list / remove` |
 | `tools/wcds-cue.mjs` | 命令行：整屏视频 cue（`build / list / remove`），旧功能保留 |
 | `test/` | Node 内置 test runner 单元测试：指纹 / 节拍 / manifest 与 helper 完整性 |
@@ -50,7 +55,7 @@ dsh plugin --profile web add "$(pwd)/plugin"
 
 ## 依赖与限制
 
-- macOS 14.2+；随包自带预编译 helper（无需 Xcode Command Line Tools），首次启动装到 `~/.dsh/wcds-dance/bin/wcds-audio` 并自检；安装/启动/权限失败会在 UI 红色提示。仅当源码比预编译新且本机有 `swiftc` 时才现场编译。原生不可用时回退浏览器 `getDisplayMedia`。
-- 权限归启动它的 App（DeepSeek Harness 或终端）：需授权「录制系统音频 / 麦克风」。
+- macOS 14.2+ / Windows 10/11（DeepSeek Harness 桌面端）；随包自带预编译 helper（macOS 无需 Xcode Command Line Tools，Windows 无需安装运行库），首次启动装到 `~/.dsh/wcds-dance/bin/wcds-audio`（Windows 为 `wcds-audio.exe`）并自检；安装/启动/权限失败会在 UI 红色提示。macOS 仅当源码比预编译新且本机有 `swiftc` 时才现场编译；Windows 使用随包 exe。原生不可用时回退浏览器 `getDisplayMedia`。
+- 权限归启动它的 App（DeepSeek Harness 或终端）：macOS 需授权「录制系统音频 / 麦克风」；Windows 采集系统输出无需授权弹窗（麦克风受系统隐私设置管理）。
 - 隐藏/最小化窗口时客户端用 150ms 后台定时器兜底；渲染帧率受系统节流。
 - 插件目录约 33–45MB（内置视频素材已压到 960×540 / CRF 28，约 30MB）；启动不预加载全部视频，只在播放时按需请求当前舞段。

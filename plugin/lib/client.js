@@ -34,6 +34,10 @@ window.__ModuleLoader__.load({
     var CSS = [
       /* 让主题的底色变透明，好让 body 层级的 canvas 透出来（和社区壁纸插件同一招） */
       "body." + BODY_CLASS + ", body." + BODY_CLASS + " #root, body." + BODY_CLASS + " #root * { --dsw-alias-bg-base: transparent !important; }",
+      /* Windows 桌面端（DSH 的 [data-windows-titlebar] 布局）：窗口框架 / 标题条 / 侧栏的不透明底色用的是 --dsw-specific-sidebar-fill，不是 --dsw-alias-bg-base。
+         只把 bg-base 透明时，Windows 上不透明的 frame 会把 body 上的频谱 / 舞蹈层整片盖住（macOS 的 frame 和侧栏本身是透明的，没这问题）。
+         这条只在 html[data-windows-titlebar]（DSH Windows 桌面宿主）下生效，macOS 与浏览器端点不到。 */
+      "html[data-windows-titlebar] body." + BODY_CLASS + ", html[data-windows-titlebar] body." + BODY_CLASS + " #root, html[data-windows-titlebar] body." + BODY_CLASS + " #root * { --dsw-specific-sidebar-fill: transparent !important; }",
       /* #root 抬到 canvas 之上 */
       "#root { position: relative; z-index: 1; }",
       "#" + CANVAS_ID + " { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; pointer-events: none; display: block; }",
@@ -53,6 +57,10 @@ window.__ModuleLoader__.load({
       ".wcds-status-row { font-size: 11px; opacity: .85; flex-wrap: wrap; }",
       ".wcds-row input[type=range] { width: 130px; accent-color: #38bdf8; }",
       ".wcds-row select { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.3); border-radius: 6px; padding: 2px 6px; font: inherit; }",
+      /* Windows 桌面端：面板里 <select> 的下拉弹层由 Chromium 原生绘制，默认白底，而文字继承了 select 的白色 → 选项白底白字看不清。
+         这里只在 Windows 宿主下声明深色 color-scheme 并给 option 上深底，macOS 原样不动。 */
+      "html[data-windows-titlebar] .wcds-panel select { color-scheme: dark; }",
+      "html[data-windows-titlebar] .wcds-panel select option { background-color: #1c1f26; color: #f4f4f5; }",
       ".wcds-onboard-mask { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; font: 13px/1.55 var(--dsw-font-family, system-ui, sans-serif); }",
       ".wcds-onboard { width: min(440px, calc(100vw - 32px)); padding: 18px 20px 14px; border-radius: 14px; background: #1c1f26; color: #f4f4f5; box-shadow: 0 12px 40px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 10px; }",
       ".wcds-onboard-title { font-size: 15px; font-weight: 700; }",
