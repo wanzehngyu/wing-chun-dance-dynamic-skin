@@ -82,7 +82,7 @@ window.__ModuleLoader__.load({
       dancePaused: false,  // Stage 20：宿主判定音乐暂停/静音 → 舞蹈淡出定格（保留状态），音乐回来再淡入
       danceSeq: null,      // 动作单元编排状态：{ clipId, units, tier, lastUnit, prevUnit, idx, unit, rate, flip, pending }
       opacityOverride: 0,  // Stage 17：设置面板里调的舞蹈透明度（0 = 用素材自带 0.15；否则 0.05–0.30 覆盖）
-      stylePref: "auto",   // Stage 17：设置面板里的舞种模式 auto | hiphop | ballet | yongchun（天下第一好 Dancing Only；和宿主 /ctl?style= 同步）
+      stylePref: "auto",   // Stage 17/23：设置面板里的舞种模式 auto | hiphop | ballet | yongchun（天下第一好 Dancing Only）| kpop（K-pop 编舞；和宿主 /ctl?style= 同步）
       showSettings: false, // 设置面板是否展开
       danceTicker: 0,      // 后台定时器（rAF 停摆时接管跳舞层淡入淡出/换段）
       lastPaintAt: 0,      // 上次 rAF paint 的时间戳
@@ -228,7 +228,7 @@ window.__ModuleLoader__.load({
                 bump();
               }
               S.dances = (j && Array.isArray(j.dances)) ? j.dances : [];
-              if (j && (j.stylePref === "auto" || j.stylePref === "hiphop" || j.stylePref === "ballet" || j.stylePref === "yongchun") && j.stylePref !== S.stylePref) {
+              if (j && ["auto", "hiphop", "ballet", "yongchun", "kpop"].includes(j.stylePref) && j.stylePref !== S.stylePref) {
                 S.stylePref = j.stylePref;
                 try { localStorage.setItem("wcds_stylePref", j.stylePref); } catch (e) {}
               }
@@ -594,19 +594,36 @@ window.__ModuleLoader__.load({
           return { idx: firstIdx, flip: !!seq.flip };
         }
       }
-      var pool = tierPool(units, seq.tier);
-      // 片尾换片段：只要别的片段还有可用单元，就去跳另一支舞（不原地重播同一片段）→ 同一首歌里也会轮换不同片段
+      // Stage 23：片尾换片段 —— 只从「另一支舞的片头单元」进场（配合上面的同片段物理连续），保证每支舞都从片头跳到片尾；
+      // 之前跨片段是拿池子里任意单元做姿态匹配，会落到别的片段尾巴（只剩 1~2s）→ 观感像「片段没跳完就切走」。
       var recent = seq.recentClips || [];
-      var otherPool = pool.filter(function (i) {
-        var c = units[i].clipId || seq.clipId;
-        return c !== curClip && recent.indexOf(c) < 0 && i !== seq.lastUnit && !(i === seq.prevUnit && pool.length > 2);
+      var firstOfClip = {}, clipEnergySum = {}, clipUnitN = {};
+      for (var fc = 0; fc < units.length; fc++) {
+        var ufc = units[fc], cidfc = ufc.clipId || seq.clipId;
+        if (firstOfClip[cidfc] == null || (ufc.start || 0) < (units[firstOfClip[cidfc]].start || 0)) firstOfClip[cidfc] = fc;
+        clipEnergySum[cidfc] = (clipEnergySum[cidfc] || 0) + (ufc.energy || 0);
+        clipUnitN[cidfc] = (clipUnitN[cidfc] || 0) + 1;
+      }
+      var allFirst = [];
+      for (var ck in firstOfClip) if (Object.prototype.hasOwnProperty.call(firstOfClip, ck)) allFirst.push(firstOfClip[ck]);
+      var tierFirst = allFirst.filter(function (i) {
+        var cid = units[i].clipId || seq.clipId;
+        var avg = clipEnergySum[cid] / Math.max(1, clipUnitN[cid]);
+        if (seq.tier === "high") return avg >= 0.45;
+        if (seq.tier === "low") return avg <= 0.6;
+        return true;
       });
-      if (!otherPool.length) otherPool = pool.filter(function (i) { return (units[i].clipId || seq.clipId) !== curClip && i !== seq.lastUnit; });
+      var crossBase = tierFirst.length >= 2 ? tierFirst : allFirst;
+      var otherPool = crossBase.filter(function (i) {
+        var c = units[i].clipId || seq.clipId;
+        return c !== curClip && recent.indexOf(c) < 0;
+      });
+      if (!otherPool.length) otherPool = crossBase.filter(function (i) { return (units[i].clipId || seq.clipId) !== curClip; });
       var hadOther = otherPool.length;
-      if (otherPool.length) {
-        pool = otherPool;
-        // 刚跳完的片段记进「最近跳过」：接下来两支不重复，5 支舞尽量轮着上（同一首歌里不会反复只跳同一支）
-        if (curU) { recent = recent.slice(-2); if (recent.indexOf(curClip) < 0) recent.push(curClip); seq.recentClips = recent; }
+      var pool = otherPool.length ? otherPool : allFirst;
+      if (otherPool.length && curU) {
+        // 刚跳完的片段记进「最近跳过」：接下来两支不重复，多支舞尽量轮着上（同一首歌里不会反复只跳同一支）
+        recent = recent.slice(-2); if (recent.indexOf(curClip) < 0) recent.push(curClip); seq.recentClips = recent;
       }
       S.dancePickDebug = { t: Date.now(), curClip: curClip, path: hadOther ? "other" : "same", idx: -1, clip: "", poolN: pool.length, unitsN: units.length };
       var cur = curU && curU.p1 ? curU.p1 : null;
@@ -1126,11 +1143,11 @@ window.__ModuleLoader__.load({
       bump();
     }
     function setStylePref(v) {
-      if (v !== "auto" && v !== "hiphop" && v !== "ballet" && v !== "yongchun") v = "auto";
+      if (!["auto", "hiphop", "ballet", "yongchun", "kpop"].includes(v)) v = "auto";
       S.stylePref = v;
       try { localStorage.setItem("wcds_stylePref", v); } catch (e) {}
       try { fetch(NATIVE_BASE + "/ctl?style=" + encodeURIComponent(v)).catch(function () {}); } catch (e) {}
-      setStatus("舞种模式：" + (v === "auto" ? "自动（按歌曲节奏分档）" : v === "hiphop" ? "只跳街舞" : v === "ballet" ? "只跳芭蕾" : "只跳天下第一好（Dancing Only）"));
+      setStatus("舞种模式：" + (v === "auto" ? "自动（按歌曲节奏分档）" : v === "hiphop" ? "只跳街舞" : v === "ballet" ? "只跳芭蕾" : v === "kpop" ? "只跳 K-pop 编舞" : "只跳天下第一好（Dancing Only）"));
       bump();
     }
     function loadPrefs() {
@@ -1138,7 +1155,7 @@ window.__ModuleLoader__.load({
         var op = Number(localStorage.getItem("wcds_opacity") || 0);
         if (op >= 0.05 && op <= 0.30) S.opacityOverride = Math.round(op * 100) / 100;
         var sp = localStorage.getItem("wcds_stylePref");
-        if (sp === "auto" || sp === "hiphop" || sp === "ballet" || sp === "yongchun") S.stylePref = sp;
+        if (["auto", "hiphop", "ballet", "yongchun", "kpop"].includes(sp)) S.stylePref = sp;
       } catch (e) {}
     }
 
@@ -1609,6 +1626,7 @@ window.__ModuleLoader__.load({
             h("option", { value: "auto" }, "自动（按歌曲节奏分档）"),
             h("option", { value: "hiphop" }, "只跳街舞"),
             h("option", { value: "ballet" }, "只跳芭蕾"),
+            h("option", { value: "kpop" }, "只跳 K-pop 编舞"),
             h("option", { value: "yongchun" }, "天下第一好 Dancing Only")
           )
         )
@@ -1632,7 +1650,7 @@ window.__ModuleLoader__.load({
           h("button", {
             className: "wcds-btn",
             type: "button",
-            title: "设置：舞蹈透明度、舞种模式（自动 / 只街舞 / 只芭蕾）",
+            title: "设置：舞蹈透明度、舞种模式（自动 / 只街舞 / 只芭蕾 / 只 K-pop / 天下第一好）",
             onClick: function () { S.showSettings = !S.showSettings; bump(); }
           }, S.showSettings ? "⚙ 收起设置" : "⚙ 设置")
         ),

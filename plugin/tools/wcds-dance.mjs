@@ -118,7 +118,7 @@ export function analyzeUnits(videoPath) {
   if (r.error || r.status !== 0) return null;
   const buf = r.stdout;
   const W = 64, H = 36, FS = W * H, fps = 24, n = Math.floor(buf.length / FS);
-  if (n < fps * 5) return null; // < 5s 不切
+  if (n < fps * 3) return null; // < 3s 不切（Stage 23：4s 左右的短片段也要能切出 2~3 个单元，否则进不了同舞种单元池）
   const diffs = new Float64Array(n);
   for (let i = 1; i < n; i++) {
     let s = 0;

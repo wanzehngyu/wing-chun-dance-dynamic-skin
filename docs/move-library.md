@@ -365,3 +365,28 @@
 - **根因**：(a) helper `auto` 源旧条件 `sysRms < 0.004 && micRms > 0.05` 才用 mic；系统输出一有残留/提示音就停在 `system`（门限 on/off=0.05/0.03，静音环境 mic 的 0.09~0.10 永远过不了关）；(b) 宿主任何非 mic 帧把 `musicNoiseFloor` 清零，auto 在 system/mic 间来回切时门限骤降；(c) 若环境底噪抬升、门控卡在 ON，底噪只在 gate 关闭时学习 → 死锁。
 - **改动**：swift `auto` 改按段电平（320Hz–7kHz）切源：`(sysRms < 0.02 || sysLvl < 0.06) && micLvl > 0.075 → mic`；宿主切 system 不再清底噪；新增 `musicGateLowSince`：gate 开但平滑电平连续 ≥4.5s 低于 on 门限 → 以 0.02/帧慢学底噪，让 off 门限最终抬过噪声电平；`/status` 增 `musicSmooth / musicNoiseFloor`。
 - **实测**：正常音量外放：起播 0.7s 门控开，天下第一好 idx0→10 / t 0→20.4s 连续播满 0 次 pause；停乐 2.2s 门控关、3.4s 客户端 pause；恢复 resume restart 从 idx0 连播 14s；再停 11s 后 stop 收掉。街舞 16s：1 次起播 restart，无 pause，停乐 4.4s pause。静音时 `musicActive=False` 稳定。
+
+
+## 10. Stage 23：K-pop 舞种入内置库 + 跨片段进场改从片头（2026-12-29）
+
+- **素材**：根目录 `kpop/` 11 段（Google Flow / Veo，1280×720 24fps + AAC）→ 转 30fps / crf20 / `-an` → `plugin/assets/dance/duo-kpop-{a..k}.mp4`。
+
+| id | 内容（按画面识别） | 源文件后缀 | 时长 | 单元数 |
+| --- | --- | --- | --- | --- |
+| duo-kpop-a | 女团刀群 Girl-Crush | 68ab48f0 | 8.0s | 4 |
+| duo-kpop-b | 男团力量 Boy-Group Power | 1a127a93 | 8.0s | 4 |
+| duo-kpop-c | 甜心手势 Cute Point | 93f2d313 | 8.0s | 4 |
+| duo-kpop-d | 复古 Disco Funk | 2a4154c4 | 8.0s | 4 |
+| duo-kpop-e | 腰胯律动 Hip-Sway Groove | eb2e5682 | 8.0s | 4 |
+| duo-kpop-f | 洗脑手势舞 Challenge Finger | 9212d55b | **4.1s**（裁 3.85–8.0s） | 2 |
+| duo-kpop-g | 队形齐步 Formation Step | a31989c4 | 8.0s | 4 |
+| duo-kpop-h | 芭蕾融合 Ballet-licious Fusion | 85895be8 | 8.0s | 4 |
+| duo-kpop-i | 抒情慢舞 Ballad Soft | 201419b3 | 8.0s | 4 |
+| duo-kpop-j | 舞台谢幕 Stage Finale | 3f64f206 | 8.0s | 4 |
+| duo-kpop-k | 元气弹跳（第 11 段） | 8556da12 | 8.0s | 4 |
+
+- **f 段问题**：0.5–3.5s 左侧人物周围出现灰色矩形「窗框」（窗框手势被直接画成了实体框）——裁掉前 3.85s，保留 3.85–8.0s（4.1s，干净：猫爪/拍脸、跳步、指脸颊、合掌、摊手）。`analyzeUnits` 最短时长 5s→3s，f 段可切 2 个单元进池。
+- **代码**：宿主/客户端舞种列表加 `kpop`；设置面板新增「只跳 K-pop 编舞」；auto 分档仍 hiphop/ballet（`styled` 过滤限定，K-pop 不随机混入 auto）。
+- **跨片段进场（新）**：`pickNextUnit` 的跨片段候选只取另一支舞的**片头单元**（按片段平均能量分档 + 避开最近两支 + 姿态相似度挑哪支/是否镜像），同片段仍物理连续 → 每支舞从单元 0 跳满到片尾（K-pop 8s 整支）。
+- **实测**：kpop 45s：h→g→a→j→d→e 每支完整 8s、0 次 pause；停乐 4.6s pause；街舞 11.2s 切 kpop → 当前 hiphop-f 播满 10.04s 边界后切 kpop-f(4.1s)→e→d 各自跳满。
+- **体积**：插件安装目录 91M（du；逻辑 ~85MB）：hiphop 25.5M / ballet 30.0M / kpop 23.5M / yongchun 5.2M / 代码+manifest ~0.6M；运行数据 `~/.dsh/wcds-dance` 21M（含 clips 19M 用户副本）。

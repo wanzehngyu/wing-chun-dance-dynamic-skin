@@ -58,6 +58,7 @@ dsh web
 - [x] Stage 21 修「只跳街舞仍循环天下第一好 / 21 秒播不全」：`play` 事件为权威指令先清旧 pending；`syncDance()` 暂停/关闭时保留 `dancePendingSwitch`，`danceClipId===d.id` 分支不再误清新舞段 pending；`restartDanceNow()` 优先采纳 pending 并校验 `seq.clipId===d.id`；`restartDanceAtBoundary()` 忽略 `singleClip`（单支舞不被换歌边界拉回片头）；`stop` 清 pending
 - [x] Stage 22 修「片段闪几帧就消失换下一个」：宿主音乐门控加 EMA 平滑（τ=0.45s）+ mic 自适应底噪 + 去抖（on 400ms / off 900ms）+ hold 1200→2400ms，真实歌曲轻段/低音量不再让 pause/resume 反复跳；客户端单片段 `restartDanceNow` 消费 `forceRestart`，resume 后不再在片头单元末尾拉回 0.0
 - [x] Stage 22.1 修门控关不掉：helper `auto` 源改按中高频段电平切源；宿主切 system 不再清 mic 底噪，并新增「gate 开但长期低于 on 门限 → 慢学底噪」；`/status` 加 `musicSmooth/musicNoiseFloor` 诊断
+- [x] Stage 23 K-pop 舞种：11 段 Google Flow 素材入内置库（`duo-kpop-a…k`，f 段裁掉前 3.85s 窗框伪影，共 42 单元）；设置面板舞种新增「只跳 K-pop 编舞」(style=kpop)，auto 仍只走 hiphop/ballet；跨片段进场只从另一支舞的片头单元开始（每支都跳满 8s 再换）
 - [ ] Stage 2（原生版 · Windows）：WASAPI loopback helper（本机无法测试，待有 Windows 环境）
 
 ## 已知限制
