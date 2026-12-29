@@ -24,6 +24,7 @@
  * 目前原生采集只在 macOS 上启用（Windows 需要另写 WASAPI loopback helper）。
  */
 import { spawn, execFile, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -33,7 +34,7 @@ import { bestMatch, decodeFingerprint, featureFromBands, DIMS, FP_FPS } from "./
 import { createTempoTracker } from "./tempo.js";
 
 const PLUGIN_ID = "wing-chun-dance-dynamic-skin";
-const DEFAULT_PORT = 7891;
+const DEFAULT_PORT = Number(process.env.WCDS_PORT) > 0 ? Math.floor(Number(process.env.WCDS_PORT)) : 7891; // WCDS_PORT 仅供开发/测试多实例
 const MAX_PORT_TRIES = 10;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,6 +48,8 @@ const DANCE_DIR = process.env.WCDS_DANCE_DIR || path.join(os.homedir(), ".dsh", 
 // helper 运行时二进制放用户数据目录（不写 node_modules，升级/只读安装也不受影响）
 const HELPER_BIN_DIR = path.join(DANCE_DIR, "bin");
 const HELPER_BIN = path.join(HELPER_BIN_DIR, "wcds-audio");
+let PLUGIN_VERSION = "";
+try { PLUGIN_VERSION = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8")).version || ""; } catch {}
 // cue 匹配参数：live 特征 15fps（每 2 帧取 1），窗口 3s，至少 2s 数据才开始匹配，每 1s 匹配一次
 const CUE_WINDOW_FRAMES = 45;
 const CUE_MIN_FRAMES = 30;
@@ -193,6 +196,7 @@ export function apply(ctx) {
       error: "",
       helper: { mode: "", version: "", bin: "" }, // 原生 helper 准备情况（prebuilt / compiled / existing）
       helperBootTimer: null,
+      token: crypto.randomBytes(18).toString("hex"), // P1-6：本机桥随机 token（页面带 Origin 时必须带它才能调 /status /stream /ctl；curl 无 Origin 不受限）
       source: "system", // helper 实际在用的源（帧里带的 src）
       desiredSource: "auto", // 用户选的源：auto | system | mic
       rms: 0,
@@ -270,6 +274,27 @@ export function apply(ctx) {
     const BOUNDARY_SILENCE_MS = 1200;
     // Stage 17/23：用户在设置面板里选的舞种偏好（auto | hiphop | ballet | yongchun | kpop | vogue），持久化到 DANCE_DIR/prefs.json
     let stylePref = "auto";
+    // P1-7：音源灵敏度（0.5–2.0，默认 1.0）：把平滑后的音乐活跃度乘以该系数再和门限比较，越大越容易触发
+    let sensitivity = 1;
+    function savePrefs() {
+      try {
+        fs.mkdirSync(DANCE_DIR, { recursive: true });
+        const file = path.join(DANCE_DIR, "prefs.json");
+        const old = {};
+        try { Object.assign(old, JSON.parse(fs.readFileSync(file, "utf8")) || {}); } catch {}
+        old.schemaVersion = 1;
+        old.stylePref = stylePref;
+        old.sensitivity = sensitivity;
+        fs.writeFileSync(file, JSON.stringify(old, null, 2) + "\n");
+      } catch {}
+    }
+    function setSensitivity(v) {
+      const n = Number(v);
+      if (!isFinite(n)) return;
+      sensitivity = Math.round(Math.max(0.5, Math.min(2.0, n)) * 100) / 100;
+      savePrefs();
+      log("sensitivity ->", sensitivity);
+    }
     const danceSongRuntime = new Map(); // songId -> { hit, cooldownUntil }
     const tempoTracker = createTempoTracker({
       every: 15, // 30Hz 帧 → 每 0.5s 出一次节拍快照
@@ -392,6 +417,7 @@ export function apply(ctx) {
           const baseTh = isMicSrc ? MUSIC_LEVEL_ON.mic : MUSIC_LEVEL_ON.system;
           const onTh = Math.max(baseTh.on, isMicSrc ? musicNoiseFloor + 0.045 : 0);
           const offTh = Math.max(baseTh.off, isMicSrc ? musicNoiseFloor + 0.022 : 0);
+          const lvlSens = musicLevelSmooth * (sensitivity > 0 ? sensitivity : 1); // P1-7：灵敏度系数只作用于判定，不改底噪学习
           // Stage 22.1：切到 system 源时不再把 mic 底噪清零（auto 模式在「系统外放/手机外放」之间会来回切，
           // 清零会让刚切回 mic 时门限骤降、环境噪声误当音乐；只在 mic 源时学习/使用底噪）
           if (isMicSrc) {
@@ -402,7 +428,7 @@ export function apply(ctx) {
             //      真实歌曲整体高于 on 门限时会不断清零 musicGateLowSince，不会被误学。
             let learn = 0;
             if (!musicGate) { musicGateLowSince = 0; learn = 0.04; }
-            else if (musicLevelSmooth >= onTh) musicGateLowSince = 0;
+            else if (lvlSens >= onTh) musicGateLowSince = 0;
             else {
               if (!musicGateLowSince) musicGateLowSince = nowF;
               if (nowF - musicGateLowSince >= 4500) learn = 0.02;
@@ -414,12 +440,12 @@ export function apply(ctx) {
             }
           }
           if (!musicGate) {
-            if (musicLevelSmooth >= onTh) {
+            if (lvlSens >= onTh) {
               if (!musicGateRiseAt) musicGateRiseAt = nowF;
               else if (nowF - musicGateRiseAt >= MUSIC_GATE_ON_MS) { musicGate = true; musicGateRiseAt = 0; musicGateFallAt = 0; }
             } else musicGateRiseAt = 0;
           } else {
-            if (musicLevelSmooth < offTh) {
+            if (lvlSens < offTh) {
               if (!musicGateFallAt) musicGateFallAt = nowF;
               else if (nowF - musicGateFallAt >= MUSIC_GATE_OFF_MS) { musicGate = false; musicGateFallAt = 0; musicGateRiseAt = 0; }
             } else musicGateFallAt = 0;
@@ -613,7 +639,18 @@ export function apply(ctx) {
     }
     function loadDances() {
       let manifest = { dances: [], songs: [] };
-      try { manifest = JSON.parse(fs.readFileSync(path.join(DANCE_DIR, "dance.json"), "utf8")); } catch {}
+      const manPath = path.join(DANCE_DIR, "dance.json");
+      let hadManifest = false;
+      try { manifest = JSON.parse(fs.readFileSync(manPath, "utf8")); hadManifest = true; } catch {}
+      // P2-10：旧版 dance.json 原地补 schemaVersion（只加版本号，不改/不丢任何用户自定义字段）
+      if (hadManifest && manifest && manifest.schemaVersion !== 1) {
+        try {
+          const migrated = Object.assign({}, manifest, { schemaVersion: 1 });
+          fs.writeFileSync(manPath, JSON.stringify(migrated, null, 2) + "\n");
+          manifest = migrated;
+          log("dance.json migrated: schemaVersion -> 1（保留原有自定义内容）");
+        } catch (e) { log("dance.json 迁移写回失败（内存中按 v1 处理）:", e && e.message); }
+      }
       const list = [];
       for (const c of manifest.dances || manifest.clips || []) {
         try {
@@ -624,6 +661,7 @@ export function apply(ctx) {
           list.push(makeDanceEntry(c, file, id));
         } catch (e) { log("dance 加载失败", c && c.id, e && e.message); }
       }
+      state.customDances = list.map((d) => ({ id: d.id, title: d.title, style: d.style || "" }));
       state.dancesBuiltin = 0;
       // Stage 17：随插件分发的内置动作库（plugin/assets/dance/*.mp4 + manifest.json）——
       // 新装用户不用手动跑 wcds-dance add，开箱就有全套 AI 真人舞段；用户自己登记的同 id 条目优先。
@@ -644,8 +682,14 @@ export function apply(ctx) {
       dances = list;
       // 读取设置面板持久化的舞种偏好
       try {
-        const pr = JSON.parse(fs.readFileSync(path.join(DANCE_DIR, "prefs.json"), "utf8"));
-        if (pr && ["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(pr.stylePref)) stylePref = pr.stylePref;
+        const prefPath = path.join(DANCE_DIR, "prefs.json");
+        const pr = JSON.parse(fs.readFileSync(prefPath, "utf8"));
+        if (pr) {
+          if (["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(pr.stylePref)) stylePref = pr.stylePref;
+          if (typeof pr.sensitivity === "number" && isFinite(pr.sensitivity)) sensitivity = Math.round(Math.max(0.5, Math.min(2.0, pr.sensitivity)) * 100) / 100;
+          // P2-10：旧版无 schemaVersion 的 prefs 原地补版本号并保留其它字段（升级不丢用户设置）
+          if (pr.schemaVersion !== 1) savePrefs();
+        }
       } catch {}
       const songsList = [];
       for (const s of manifest.songs || []) {
@@ -709,10 +753,7 @@ export function apply(ctx) {
       if (!["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(v)) return;
       if (stylePref === v) return;
       stylePref = v; pendingStyle = null;
-      try {
-        fs.mkdirSync(DANCE_DIR, { recursive: true });
-        fs.writeFileSync(path.join(DANCE_DIR, "prefs.json"), JSON.stringify({ stylePref: stylePref }, null, 2));
-      } catch {}
+      savePrefs();
       log("style pref ->", stylePref);
       // 这是用户手动选的舞种（不是节拍推断），立即换到对应舞种，不用等 3.5s 稳定（客户端仍会等当前这支舞跳到片尾再溶接切入）
       if (v !== "auto" && danceActive && !activeDanceSong) {
@@ -1027,7 +1068,10 @@ export function apply(ctx) {
         bpmHistN: bpmHist.length,
         songBoundaryAgoMs: songBoundaryAt ? Date.now() - songBoundaryAt : null,
         stylePref: stylePref,
+        sensitivity: sensitivity,
         builtinDances: state.dancesBuiltin || 0,
+        customDances: state.customDances || [],
+        songList: danceSongs.map((s) => ({ id: s.id, title: s.title, dance: s.dance, mode: s.mode })),
         dances: state.dances,
         danceSongs: state.danceSongs,
         dance: state.danceActive ? Object.assign({}, state.danceActive, { paused: dancePaused }) : null,
@@ -1044,6 +1088,40 @@ export function apply(ctx) {
     }
 
     // ---------- 3. HTTP 服务 ----------
+    // P2-11：可视化管理素材用 —— 读取 POST body / 调 wcds-dance.mjs CLI（Electron 需 ELECTRON_RUN_AS_NODE=1）
+    function readBody(req, limit) {
+      return new Promise((resolve, reject) => {
+        const chunks = []; let size = 0;
+        req.on("data", (c) => {
+          size += c.length;
+          if (size > limit) { reject(new Error("文件太大（上限 " + Math.round(limit / 1048576) + "MB）")); try { req.destroy(); } catch {} return; }
+          chunks.push(c);
+        });
+        req.on("end", () => resolve(Buffer.concat(chunks)));
+        req.on("error", reject);
+      });
+    }
+    function sendJson(res, code, obj) {
+      res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(obj));
+    }
+    function decodeHeader(v) { try { return decodeURIComponent(String(v || "")); } catch { return String(v || ""); } }
+    function toolEnv() {
+      const PATH = (process.env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin") + ":/opt/homebrew/bin:/usr/local/bin";
+      return Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: "1", PATH });
+    }
+    function hasFfmpeg() {
+      const r = spawnSync("ffmpeg", ["-version"], { env: toolEnv(), timeout: 5000, encoding: "utf8" });
+      return !r.error && r.status === 0;
+    }
+    function runDanceTool(args) {
+      const tool = path.join(__dirname, "..", "tools", "wcds-dance.mjs");
+      const r = spawnSync(process.execPath, [tool, ...args], { env: toolEnv(), encoding: "utf8", timeout: 240000, maxBuffer: 16 * 1024 * 1024 });
+      if (r.error) throw new Error(r.error.message);
+      if (r.status !== 0) throw new Error((String(r.stderr || "").trim() || String(r.stdout || "").trim() || ("exit " + r.status)).slice(-500));
+      return String(r.stdout || "").trim();
+    }
+
     function handleRequest(req, res) {
       const origin = req.headers.origin || "";
       const allow = originAllowed(origin);
@@ -1051,8 +1129,8 @@ export function apply(ctx) {
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Vary", "Origin");
       }
-      res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-WCDS-Token, X-Wcds-Name, X-Wcds-Title, X-Wcds-Style, X-Wcds-Mode, X-Wcds-Dance, X-Wcds-Threshold, X-Wcds-Id");
       if (req.method === "OPTIONS") {
         res.writeHead(204);
         res.end();
@@ -1066,6 +1144,23 @@ export function apply(ctx) {
       let url;
       try { url = new URL(req.url || "/", "http://127.0.0.1"); } catch { res.writeHead(400); res.end(); return; }
 
+      // P1-6：动态端口发现 + token 握手（只对白名单页面 Origin 返回；其他网站被 originAllowed/CORS 挡住读不到）
+      if (url.pathname === "/handshake") {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ plugin: PLUGIN_ID, version: PLUGIN_VERSION, port: state.port, token: state.token }));
+        return;
+      }
+      // P1-6：带 Origin 的页面请求（浏览器脚本/EventSource）必须携带 token；本机 curl/Node（无 Origin）照常可用
+      function tokenOk(req2, u) {
+        const origin = req2.headers.origin;
+        if (!origin) return true;
+        return u.searchParams.get("token") === state.token || req2.headers["x-wcds-token"] === state.token;
+      }
+      if (["/status", "/ctl", "/stream", "/dance/import", "/dance/bind", "/dance/remove"].includes(url.pathname) && !tokenOk(req, url)) {
+        res.writeHead(401, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+        res.end("unauthorized: missing or stale bridge token");
+        return;
+      }
       if (url.pathname === "/moves") {
         // Stage 8：程序化双人骨骼舞动作库（随插件目录分发，所有用户同一套）
         try {
@@ -1092,6 +1187,10 @@ export function apply(ctx) {
         if (url.searchParams.get("reload") === "1") { loadCues(); loadDances(); }
         const styleArg = url.searchParams.get("style");
         if (styleArg && ["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(styleArg)) setStylePref(styleArg);
+        const sensArg = url.searchParams.get("sensitivity");
+        if (sensArg != null) {
+          setSensitivity(sensArg);
+        }
         const cueArg = url.searchParams.get("cue");
         if (cueArg === "stop") stopCue("manual");
         else if (cueArg) { const c = cues.find((x) => x.id === cueArg); if (c) startCue(c, 1); }
@@ -1103,6 +1202,79 @@ export function apply(ctx) {
         }
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
         res.end(JSON.stringify({ ok: true, desiredSource: state.desiredSource, stylePref: stylePref, cueActive: state.cueActive ? state.cueActive.id : null, dance: state.danceActive ? state.danceActive.dance : null }));
+        return;
+      }
+      // P2-11：设置面板「导入舞段」—— 视频字节 POST 上来，落到 ~/.dsh/wcds-dance/imports/ 并自动切动作单元、登记进 dance.json
+      if (req.method === "POST" && url.pathname === "/dance/import") {
+        (async () => {
+          try {
+            const body = await readBody(req, 120 * 1024 * 1024);
+            if (!body.length) throw new Error("没有收到视频数据");
+            if (!hasFfmpeg()) throw new Error("本机未安装 ffmpeg，无法切分动作单元（安装：brew install ffmpeg；内置 41 段舞段不需要）");
+            const title = decodeHeader(req.headers["x-wcds-title"]).trim().slice(0, 60) || "导入舞段";
+            let id = decodeHeader(req.headers["x-wcds-id"]).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+            if (!id) id = "user-" + Date.now().toString(36);
+            const styleRaw = String(req.headers["x-wcds-style"] || "");
+            const style = ["hiphop", "ballet", "kpop", "vogue", "yongchun"].includes(styleRaw) ? styleRaw : "";
+            if (dances.find((d) => d.id === id && !(state.customDances || []).find((c) => c.id === id))) id = id + "-" + Date.now().toString(36).slice(-4);
+            const dir = path.join(DANCE_DIR, "imports");
+            fs.mkdirSync(dir, { recursive: true });
+            const file = path.join(dir, id + ".mp4");
+            fs.writeFileSync(file, body);
+            const args = ["add", "--dir", DANCE_DIR, "--video", file, "--id", id, "--title", title];
+            if (style) args.push("--style", style);
+            const out = runDanceTool(args);
+            loadDances();
+            log("dance imported via UI:", id, title, style || "(no style)");
+            sendJson(res, 200, { ok: true, id, title, style, message: out.split("\n").filter(Boolean).slice(-2).join(" | ") });
+          } catch (e) { sendJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e) }); }
+        })();
+        return;
+      }
+      // P2-11：设置面板「绑定歌曲」—— 音频字节 POST 上来，生成指纹并登记到 dance.json
+      if (req.method === "POST" && url.pathname === "/dance/bind") {
+        (async () => {
+          try {
+            const body = await readBody(req, 80 * 1024 * 1024);
+            if (!body.length) throw new Error("没有收到音频数据");
+            if (!hasFfmpeg()) throw new Error("本机未安装 ffmpeg，无法解码歌曲生成指纹（安装：brew install ffmpeg）");
+            const danceId = String(req.headers["x-wcds-dance"] || "");
+            if (!danceId || !dances.find((d) => d.id === danceId)) throw new Error("请选择一个存在的舞段");
+            const title = decodeHeader(req.headers["x-wcds-title"]).trim().slice(0, 60) || "导入歌曲";
+            const origName = decodeHeader(req.headers["x-wcds-name"]) || "audio.mp3";
+            const ext = (path.extname(origName).replace(/[^a-zA-Z0-9.]/g, "").slice(1, 5) || "mp3");
+            let id = decodeHeader(req.headers["x-wcds-id"]).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || ("song-" + Date.now().toString(36));
+            if (danceSongs.find((x) => x.id === id)) id = id + "-" + Date.now().toString(36).slice(-4);
+            const dir = path.join(DANCE_DIR, "song-src");
+            fs.mkdirSync(dir, { recursive: true });
+            const file = path.join(dir, id + "." + ext);
+            fs.writeFileSync(file, body);
+            const mode = String(req.headers["x-wcds-mode"] || "song") === "section" ? "section" : "song";
+            const args = ["bind", "--dir", DANCE_DIR, "--song", file, "--dance", danceId, "--id", id, "--title", title, "--mode", mode];
+            const th = Number(req.headers["x-wcds-threshold"]);
+            if (th > 0 && th < 1) args.push("--threshold", String(th));
+            const out = runDanceTool(args);
+            loadDances();
+            log("dance song bound via UI:", id, "->", danceId, mode);
+            sendJson(res, 200, { ok: true, id, title, dance: danceId, mode, message: out.split("\n").filter(Boolean)[0] || "" });
+          } catch (e) { sendJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e) }); }
+        })();
+        return;
+      }
+      // P2-11：移除用户自定义舞段（内置舞段不可删）
+      if (req.method === "POST" && url.pathname === "/dance/remove") {
+        (async () => {
+          try {
+            await readBody(req, 4096);
+            const id = String(url.searchParams.get("id") || "");
+            if (!(state.customDances || []).find((c) => c.id === id)) throw new Error("只能移除自己导入的舞段：" + id);
+            const out = runDanceTool(["remove", "--dir", DANCE_DIR, "--id", id]);
+            try { const f = path.join(DANCE_DIR, "imports", id + ".mp4"); if (fs.existsSync(f)) fs.unlinkSync(f); } catch {}
+            loadDances();
+            log("dance removed via UI:", id);
+            sendJson(res, 200, { ok: true, id, message: out });
+          } catch (e) { sendJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e) }); }
+        })();
         return;
       }
       if (url.pathname.startsWith("/video/")) {

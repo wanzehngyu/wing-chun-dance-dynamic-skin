@@ -52,7 +52,15 @@ window.__ModuleLoader__.load({
       ".wcds-tip-error { background: rgba(127,29,29,.92); pointer-events: auto; max-width: 420px; white-space: normal; }",
       ".wcds-status-row { font-size: 11px; opacity: .85; flex-wrap: wrap; }",
       ".wcds-row input[type=range] { width: 130px; accent-color: #38bdf8; }",
-      ".wcds-row select { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.3); border-radius: 6px; padding: 2px 6px; font: inherit; }"
+      ".wcds-row select { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.3); border-radius: 6px; padding: 2px 6px; font: inherit; }",
+      ".wcds-onboard-mask { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; font: 13px/1.55 var(--dsw-font-family, system-ui, sans-serif); }",
+      ".wcds-onboard { width: min(440px, calc(100vw - 32px)); padding: 18px 20px 14px; border-radius: 14px; background: #1c1f26; color: #f4f4f5; box-shadow: 0 12px 40px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 10px; }",
+      ".wcds-onboard-title { font-size: 15px; font-weight: 700; }",
+      ".wcds-onboard-steps { font-size: 11px; opacity: .65; }",
+      ".wcds-onboard-body { display: flex; flex-direction: column; gap: 8px; min-height: 96px; }",
+      ".wcds-onboard-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }",
+      ".wcds-btn-primary { background: #2563eb; border-color: #3b82f6; color: #fff; }",
+      ".wcds-onboard-body code { background: rgba(255,255,255,.1); padding: 1px 4px; border-radius: 4px; }"
     ].join("\n");
 
     // ---------------- 状态 ----------------
@@ -67,6 +75,16 @@ window.__ModuleLoader__.load({
       nativeError: "",       // Stage 25：宿主返回的失败原因（启动超时 / 缺 helper / 权限问题），UI 必须明示
       helper: null,          // Stage 25：{ mode: "prebuilt"|"compiled"|"existing", version, bin }
       nativePoll: 0,         // Stage 25：2s 轮询定时器
+      nativePort: 0,         // P1-6：动态发现的宿主桥端口（7891..7900 自动探测）
+      nativeDiscovering: false,
+      sensitivity: 1,        // P1-7：音源灵敏度（0.5–2.0，宿主 /ctl?sensitivity= 持久化）
+      diag: { source: "", musicActive: false, musicSmooth: 0 }, // P1-7：诊断面板实时值（来自 /status?brief=1）
+      onboarding: false,     // P1-7：首次使用 3 步引导
+      onboardStep: 0,
+      builtinDances: 0,      // P2-11：舞段/绑定管理
+      customDances: [],
+      songList: [],
+      mediaBusy: false,
       desiredSource: "auto", // 'auto' | 'system' | 'mic'
       video: null,         // cue 视频元素（懒创建）
       cueId: null,
@@ -215,38 +233,96 @@ window.__ModuleLoader__.load({
       });
     }
 
-    // ---------------- 原生音频桥（宿主 lib/index.js 提供的 127.0.0.1:7891） ----------------
-    var NATIVE_BASE = "http://127.0.0.1:7891";
+    // ---------------- 原生音频桥（宿主 lib/index.js：127.0.0.1:7891 起，占用则顺延到 7900） ----------------
+    // P1-6：不写死端口 —— 依次握手 /handshake 找到本插件宿主，拿到端口和本次启动的随机 token；
+    // 之后所有浏览器请求都带 token（宿主对带 Origin 的 /status /stream /ctl 校验，防止本机其他网页乱调）。
+    var NATIVE_BASE = "";
+    var NATIVE_TOKEN = "";
+    var NATIVE_PORT_START = 7891;
+    var NATIVE_PORT_TRIES = 10;
+
+    function nativeUrl(p) {
+      if (!NATIVE_BASE) return p;
+      return NATIVE_BASE + p + (p.indexOf("?") >= 0 ? "&" : "?") + "token=" + encodeURIComponent(NATIVE_TOKEN);
+    }
+    function fetchTimeout(url, ms) {
+      return new Promise(function (resolve, reject) {
+        var done = false;
+        var timer = setTimeout(function () { if (done) return; done = true; reject(new Error("timeout")); }, ms);
+        fetch(url).then(function (r) { if (done) return; done = true; clearTimeout(timer); resolve(r); },
+          function (e) { if (done) return; done = true; clearTimeout(timer); reject(e); });
+      });
+    }
+    function discoverNative() {
+      if (S.nativeDiscovering) return;
+      S.nativeDiscovering = true;
+      var i = 0;
+      function next() {
+        if (i >= NATIVE_PORT_TRIES) {
+          S.nativeDiscovering = false;
+          S.nativeStatus = "offline";
+          bump();
+          setTimeout(startNative, 3000);
+          return;
+        }
+        var port = NATIVE_PORT_START + i++;
+        fetchTimeout("http://127.0.0.1:" + port + "/handshake", 700).then(function (r) {
+          if (!r.ok) throw new Error("http " + r.status);
+          return r.json();
+        }).then(function (j) {
+          if (!j || j.plugin !== "wing-chun-dance-dynamic-skin" || !j.token) throw new Error("bad handshake");
+          NATIVE_BASE = "http://127.0.0.1:" + port;
+          NATIVE_TOKEN = j.token;
+          S.nativePort = port;
+          S.nativeDiscovering = false;
+          connectNative();
+        }).catch(function () { next(); });
+      }
+      next();
+    }
 
     // Stage 25：轮询宿主轻量状态（?brief=1 不含几百 KB 的 dances 清单），把原生采集的失败原因暴露到 UI
     function pollNativeStatus() {
+      if (!NATIVE_BASE || !NATIVE_TOKEN) return;
       try {
-        fetch(NATIVE_BASE + "/status?brief=1").then(function (r) { return r.json(); }).then(function (j) {
+        fetch(nativeUrl("/status?brief=1")).then(function (r) { if (!r.ok) throw new Error("status " + r.status); return r.json(); }).then(function (j) {
           if (!j) return;
-          var changed = (j.status !== S.nativeStatus) || ((j.error || "") !== S.nativeError);
+          var changed = (j.status !== S.nativeStatus) || ((j.error || "") !== S.nativeError)
+            || (!!j.musicActive !== !!S.diag.musicActive) || ((j.source || "") !== (S.diag.source || ""))
+            || (Math.abs((j.musicSmooth || 0) - (S.diag.musicSmooth || 0)) > 0.01)
+            || (typeof j.sensitivity === "number" && Math.abs(j.sensitivity - S.sensitivity) > 0.001);
           S.nativeStatus = j.status || "";
           S.nativeError = j.error || "";
           S.helper = j.helper || null;
+          if (typeof j.builtinDances === "number") S.builtinDances = j.builtinDances;
+          if (Array.isArray(j.customDances)) S.customDances = j.customDances;
+          if (Array.isArray(j.songList)) S.songList = j.songList;
+          if (typeof j.sensitivity === "number" && isFinite(j.sensitivity)) S.sensitivity = j.sensitivity;
+          S.diag = { source: j.source || "", musicActive: !!j.musicActive, musicSmooth: Number(j.musicSmooth) || 0 };
           if (changed) bump();
         }).catch(function () {});
       } catch (e) {}
     }
 
     function startNative() {
-      if (S.es || typeof EventSource === "undefined") return;
+      if (typeof EventSource === "undefined") return;
+      if (S.es || S.nativeDiscovering) return;
+      if (!S.nativePoll) S.nativePoll = setInterval(pollNativeStatus, 2000);
+      if (NATIVE_BASE && NATIVE_TOKEN) { connectNative(); return; }
+      discoverNative();
+    }
+
+    function connectNative() {
+      if (S.es) { try { S.es.close(); } catch (e) {} S.es = null; }
       loadMoves();
-      if (!S.nativePoll) {
-        pollNativeStatus();
-        S.nativePoll = setInterval(pollNativeStatus, 2000);
-      }
       try {
-        var es = new EventSource(NATIVE_BASE + "/stream");
+        var es = new EventSource(nativeUrl("/stream"));
         S.es = es;
         es.onopen = function () {
           S.nativeReady = true;
           // 同步宿主记录的音源选择（刷新页面后按钮显示不至于和实际不一致）
           try {
-            fetch(NATIVE_BASE + "/status").then(function (r) { return r.json(); }).then(function (j) {
+            fetch(nativeUrl("/status")).then(function (r) { return r.json(); }).then(function (j) {
               if (j && j.desiredSource && j.desiredSource !== S.desiredSource) {
                 S.desiredSource = j.desiredSource;
                 bump();
@@ -256,6 +332,8 @@ window.__ModuleLoader__.load({
                 S.stylePref = j.stylePref;
                 try { localStorage.setItem("wcds_stylePref", j.stylePref); } catch (e) {}
               }
+              if (j && typeof j.sensitivity === "number" && isFinite(j.sensitivity)) S.sensitivity = j.sensitivity;
+              if (j && typeof j.musicSmooth === "number") S.diag.musicSmooth = j.musicSmooth;
               if (j && j.tempo && j.tempo.bpm > 0) S.tempo = j.tempo;
               // Stage 20：页面刷新/重连时若宿主正处于「音乐静音 → 舞蹈定格」状态，先不显示，等 resume 再淡入
               S.dancePaused = !!(j && j.dance && j.dance.paused);
@@ -281,10 +359,14 @@ window.__ModuleLoader__.load({
           S.lastFrameAt = Date.now();
         };
         es.onerror = function () {
-          // EventSource 会自己重连；这里只把状态退回去
+          if (S.es !== es) return;
           if (S.nativeReady) bump();
           S.nativeReady = false;
           if (S.mode === "native") S.mode = "fake";
+          try { es.close(); } catch (e) {}
+          S.es = null;
+          NATIVE_BASE = ""; NATIVE_TOKEN = "";
+          setTimeout(startNative, 1500); // 宿主可能重启（端口/ token 变化）→ 重新握手发现
         };
         es.addEventListener("cue", function (ev) {
           var d;
@@ -1170,7 +1252,7 @@ window.__ModuleLoader__.load({
       if (!["auto", "hiphop", "ballet", "yongchun", "kpop", "vogue"].includes(v)) v = "auto";
       S.stylePref = v;
       try { localStorage.setItem("wcds_stylePref", v); } catch (e) {}
-      try { fetch(NATIVE_BASE + "/ctl?style=" + encodeURIComponent(v)).catch(function () {}); } catch (e) {}
+      try { fetch(nativeUrl("/ctl?style=" + encodeURIComponent(v))).catch(function () {}); } catch (e) {}
       setStatus("舞种模式：" + (v === "auto" ? "自动（按歌曲节奏分档）" : v === "hiphop" ? "只跳街舞" : v === "ballet" ? "只跳芭蕾" : v === "kpop" ? "只跳 K-pop 编舞" : v === "vogue" ? "只跳 Voguing 编舞" : "只跳天下第一好（Dancing Only）"));
       bump();
     }
@@ -1187,10 +1269,89 @@ window.__ModuleLoader__.load({
       return v === "system" ? "系统输出" : v === "mic" ? "麦克风" : "自动";
     }
 
+    // P1-7：音源灵敏度（越大越容易触发；持久化在宿主 prefs.json）
+    function setSensitivity(v) {
+      v = Number(v);
+      if (!(v > 0)) return;
+      v = Math.round(Math.max(0.5, Math.min(2.0, v)) * 100) / 100;
+      S.sensitivity = v;
+      try { fetch(nativeUrl("/ctl?sensitivity=" + encodeURIComponent(v))).catch(function () {}); } catch (e) {}
+      bump();
+    }
+    // P2-11：可视化管理舞段 / 歌曲绑定（走宿主 /dance/import /dance/bind /dance/remove，不需要敲命令行）
+    function styleLabel(s) {
+      return s === "hiphop" ? "街舞" : s === "ballet" ? "芭蕾" : s === "kpop" ? "K-pop" : s === "vogue" ? "Voguing" : s === "yongchun" ? "天下第一好" : "其他";
+    }
+    function refreshDanceLibrary() {
+      if (!NATIVE_BASE) return Promise.resolve();
+      return fetch(nativeUrl("/status")).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j) return;
+        if (Array.isArray(j.dances)) S.dances = j.dances; if (typeof j.builtinDances === "number") S.builtinDances = j.builtinDances; if (Array.isArray(j.customDances)) S.customDances = j.customDances; if (Array.isArray(j.songList)) S.songList = j.songList;
+        if (typeof j.builtinDances === "number") S.builtinDances = j.builtinDances;
+        if (Array.isArray(j.customDances)) S.customDances = j.customDances;
+        if (Array.isArray(j.songList)) S.songList = j.songList;
+        bump();
+      }).catch(function () {});
+    }
+    function importDanceFile(file) {
+      if (!NATIVE_BASE || !file) return;
+      var styleEl = document.getElementById("wcds-import-style");
+      var style = styleEl ? styleEl.value : "";
+      var title = String(file.name || "导入舞段").replace(/\.[^.]+$/, "");
+      S.mediaBusy = true; S.status = "正在导入舞段并分析动作单元…"; bump();
+      fetch(nativeUrl("/dance/import"), {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Wcds-Title": encodeURIComponent(title), "X-Wcds-Style": style },
+        body: file
+      }).then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); })
+        .then(function (j) { S.mediaBusy = false; S.status = "已导入舞段「" + j.title + "」"; return refreshDanceLibrary(); })
+        .catch(function (e) { S.mediaBusy = false; S.status = "导入失败：" + (e && e.message ? e.message : e); bump(); });
+    }
+    function bindAudioFile(file) {
+      if (!NATIVE_BASE || !file) return;
+      var danceEl = document.getElementById("wcds-bind-dance");
+      var modeEl = document.getElementById("wcds-bind-mode");
+      var danceId = danceEl ? danceEl.value : "";
+      var mode = modeEl ? modeEl.value : "song";
+      if (!danceId) { S.status = "请先选择一个舞段"; bump(); return; }
+      var title = String(file.name || "导入歌曲").replace(/\.[^.]+$/, "");
+      S.mediaBusy = true; S.status = "正在为歌曲生成指纹并绑定…"; bump();
+      fetch(nativeUrl("/dance/bind"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream", "X-Wcds-Name": encodeURIComponent(file.name || "audio.mp3"),
+          "X-Wcds-Title": encodeURIComponent(title), "X-Wcds-Dance": danceId, "X-Wcds-Mode": mode
+        },
+        body: file
+      }).then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); })
+        .then(function (j) { S.mediaBusy = false; S.status = "已绑定《" + j.title + "》→ " + j.dance; return refreshDanceLibrary(); })
+        .catch(function (e) { S.mediaBusy = false; S.status = "绑定失败：" + (e && e.message ? e.message : e); bump(); });
+    }
+    function removeCustomDance() {
+      if (!NATIVE_BASE) return;
+      var el = document.getElementById("wcds-remove-dance");
+      var id = el ? el.value : "";
+      if (!id) return;
+      S.mediaBusy = true; S.status = "正在移除舞段…"; bump();
+      fetch(nativeUrl("/dance/remove?id=" + encodeURIComponent(id)), { method: "POST", body: "" })
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); })
+        .then(function (j) { S.mediaBusy = false; S.status = "已移除自定义舞段 " + j.id; return refreshDanceLibrary(); })
+        .catch(function (e) { S.mediaBusy = false; S.status = "移除失败：" + (e && e.message ? e.message : e); bump(); });
+    }
+    function finishOnboarding() {
+      S.onboarding = false;
+      try { localStorage.setItem("wcds_onboard_v1", "1"); } catch (e) {}
+      bump();
+    }
+    function nativeStatusLabel(st) {
+      return st === "running" ? "正常" : st === "unsupported" ? "当前系统不支持" : st === "error" ? "异常"
+        : st === "building" ? "准备中" : st === "starting" ? "启动中" : st === "offline" ? "未连接（重试中）" : "未知";
+    }
+
     function setNativeSource(src) {
       S.desiredSource = src;
       try {
-        fetch(NATIVE_BASE + "/ctl?source=" + encodeURIComponent(src)).catch(function () {});
+        fetch(nativeUrl("/ctl?source=" + encodeURIComponent(src))).catch(function () {});
       } catch (e) {}
       setStatus("音源切到：" + sourceLabel(src) + (src === "mic" ? "（手机外放请把手机靠近电脑）" : ""));
       bump();
@@ -1206,7 +1367,7 @@ window.__ModuleLoader__.load({
     var RIG_OPACITY = 0.40;
 
     function loadMoves() {
-      if (S.moves || S.movesLoading) return;
+      if (!NATIVE_BASE || S.moves || S.movesLoading) return;
       S.movesLoading = true;
       try {
         fetch(NATIVE_BASE + "/moves").then(function (r) { return r.json(); }).then(function (j) {
@@ -1579,6 +1740,7 @@ window.__ModuleLoader__.load({
       }
       document.body.classList.add(BODY_CLASS);
       loadPrefs();
+      try { if (localStorage.getItem("wcds_onboard_v1") !== "1") { S.onboarding = true; S.onboardStep = 0; } } catch (e) {}
       try { window.__WCDS__ = S; } catch (e) {} // 调试用：可在 DevTools 里看跳舞层状态
       startDanceTicker();
       startNative();
@@ -1637,9 +1799,11 @@ window.__ModuleLoader__.load({
       // Stage 25：原生采集未就绪/出错时的明示提示（错误常驻，不自动消失）
       var nativeErr = S.nativeStatus === "error" ? (S.nativeError || "原生音频采集启动失败") : (S.nativeError || "");
       var nativePending = (S.nativeStatus === "building" || S.nativeStatus === "starting") && !nativeOn;
+      var nativeOffline = S.nativeStatus === "offline" && !nativeOn;
       var nativeBanner = nativeErr
         ? h("div", { className: "wcds-tip wcds-tip-error", title: nativeErr }, "⚠ 原生音频采集不可用：" + nativeErr + (nativeOn ? "" : "（可点「接入系统音频（共享）」临时回退）"))
-        : (nativePending ? h("div", { className: "wcds-tip" }, S.nativeStatus === "building" ? "⏳ 正在准备原生音频采集组件…" : "⏳ 正在启动原生音频采集…") : null);
+        : (nativePending ? h("div", { className: "wcds-tip" }, S.nativeStatus === "building" ? "⏳ 正在准备原生音频采集组件…" : "⏳ 正在启动原生音频采集…")
+          : (nativeOffline ? h("div", { className: "wcds-tip" }, "⏳ 未找到本机音频服务，正在自动重试…") : null));
       var helperLabel = S.helper && S.helper.mode ? (S.helper.mode === "prebuilt" ? "随包预编译 · 无需 Xcode CLT" : (S.helper.mode === "compiled" ? "本机源码编译" : "已有运行时二进制")) : "未准备";
       var curOp = S.opacityOverride > 0 ? S.opacityOverride : (S.danceBaseOpacity || 0.15);
       // 传字符串，避免渲染出重复的小数位
@@ -1662,13 +1826,114 @@ window.__ModuleLoader__.load({
             h("option", { value: "yongchun" }, "天下第一好 Dancing Only")
           )
         ),
+        h("div", { className: "wcds-row" },
+          h("span", null, "音源灵敏度"),
+          h("input", { type: "range", min: 0.5, max: 2, step: 0.05, value: S.sensitivity || 1, "aria-label": "音源灵敏度",
+            onChange: function (e) { setSensitivity(e.target.value); } }),
+          h("span", null, Number(S.sensitivity || 1).toFixed(2))
+        ),
         h("div", { className: "wcds-row wcds-status-row" },
-          h("span", null, "原生采集：" + (S.nativeStatus === "running" ? "正常" : (S.nativeStatus === "unsupported" ? "当前系统不支持" : (S.nativeStatus === "error" ? "异常" : (S.nativeStatus === "building" ? "准备中" : (S.nativeStatus === "starting" ? "启动中" : "未知")))))),
+          "舞段：" + (S.builtinDances || 0) + " 个内置 · " + (S.customDances || []).length + " 个自定义 · 已绑定歌曲 " + ((S.songList || []).length) + " 首"
+        ),
+        h("div", { className: "wcds-row" },
+          h("button", { className: "wcds-btn", type: "button", disabled: !!S.mediaBusy, title: "导入本地舞蹈视频（mp4/mov），自动切分动作单元（需要本机有 ffmpeg）", onClick: function () { var el = document.getElementById("wcds-import-video"); if (el) el.click(); } }, S.mediaBusy ? "⏳ 处理中…" : "导入舞段视频"),
+          h("select", { id: "wcds-import-style", defaultValue: "", "aria-label": "导入舞段的舞种" },
+            h("option", { value: "" }, "舞种：不限定"),
+            h("option", { value: "hiphop" }, "街舞 Hip-hop"),
+            h("option", { value: "ballet" }, "芭蕾 Ballet"),
+            h("option", { value: "kpop" }, "K-pop"),
+            h("option", { value: "vogue" }, "Voguing"),
+            h("option", { value: "yongchun" }, "天下第一好")
+          ),
+          h("input", { id: "wcds-import-video", type: "file", accept: "video/mp4,video/quicktime,.mp4,.mov", style: { display: "none" },
+            onChange: function (e) { var f = e.target.files && e.target.files[0]; if (f) importDanceFile(f); e.target.value = ""; } })
+        ),
+        h("div", { className: "wcds-row" },
+          h("select", { id: "wcds-bind-dance", defaultValue: "", "aria-label": "要绑定的舞段", style: { maxWidth: "150px" } },
+            h("option", { value: "" }, "选择舞段…"),
+            (S.dances || []).map(function (d) { return h("option", { key: d.id, value: d.id }, (d.title || d.id) + (d.style ? " · " + styleLabel(d.style) : "")); })
+          ),
+          h("select", { id: "wcds-bind-mode", defaultValue: "song", "aria-label": "绑定方式" },
+            h("option", { value: "song" }, "整首歌"),
+            h("option", { value: "section" }, "仅这段音乐")
+          ),
+          h("button", { className: "wcds-btn", type: "button", disabled: !!S.mediaBusy, title: "选择本地音频文件绑定到所选舞段（需要 ffmpeg 生成指纹）", onClick: function () { var el = document.getElementById("wcds-import-audio"); if (el) el.click(); } }, "绑定歌曲"),
+          h("input", { id: "wcds-import-audio", type: "file", accept: "audio/*,.mp3,.m4a,.wav,.flac,.aac,.ogg", style: { display: "none" },
+            onChange: function (e) { var f = e.target.files && e.target.files[0]; if (f) bindAudioFile(f); e.target.value = ""; } })
+        ),
+        ((S.customDances || []).length) ? h("div", { className: "wcds-row wcds-status-row" },
+          "自定义：" + S.customDances.slice(0, 2).map(function (c) { return (c.title || c.id) + "（" + (c.style ? styleLabel(c.style) : "不限") + "）"; }).join("、") + ((S.customDances || []).length > 2 ? " 等 " + S.customDances.length + " 个" : ""),
+          h("select", { id: "wcds-remove-dance", defaultValue: "", "aria-label": "选择要移除的自定义舞段" },
+            h("option", { value: "" }, "移除…"),
+            S.customDances.map(function (c) { return h("option", { key: c.id, value: c.id }, c.title || c.id); })
+          ),
+          h("button", { className: "wcds-btn", type: "button", disabled: !!S.mediaBusy, onClick: removeCustomDance }, "移除")
+        ) : null,
+        (S.songList && S.songList.length) ? h("div", { className: "wcds-status-row" },
+          "绑定：" + S.songList.map(function (s) { return (s.title || s.id) + " → " + s.dance + (s.mode === "section" ? "（片段）" : ""); }).join("、")
+        ) : null,
+        S.status ? h("div", { className: "wcds-status-row", style: { opacity: 0.95 } }, S.status) : null,
+        h("div", { className: "wcds-row wcds-status-row" },
+          h("span", null, "原生采集：" + nativeStatusLabel(S.nativeStatus)),
           h("span", null, "· 组件：" + helperLabel + (S.helper && S.helper.version ? "（" + S.helper.version + "）" : ""))
+        ),
+        h("div", { className: "wcds-row wcds-status-row" },
+          h("span", null, "当前音源：" + sourceLabel(S.diag.source || S.nativeSrc) + " · 音乐判定：" + (S.diag.musicActive ? "播放中" : (nativeOn ? "静音/未检测到" : "等待采集")) + " · 活跃度 " + Number(S.diag.musicSmooth || 0).toFixed(2)),
+          h("button", { className: "wcds-btn", type: "button", title: "重新查看首次使用引导", onClick: function () { S.onboarding = true; S.onboardStep = 0; S.showSettings = false; bump(); } }, "引导")
         ),
         (S.nativeStatus === "error" && nativeErr) ? h("div", { className: "wcds-status-row", style: { color: "#fca5a5" } }, "⚠ " + nativeErr) : null
       ) : null;
+
+      // P1-7：首次使用 3 步引导（权限与采集 → 放歌测试 → 音源选择），可跳过，写 localStorage 后不再自动弹
+      var onboarding = null;
+      if (S.onboarding) {
+        var obStep = S.onboardStep || 0;
+        var obBody;
+        if (obStep === 0) {
+          obBody = h(React.Fragment, null,
+            h("div", null, "插件靠一个小采集组件读取电脑正在播放的声音（或麦克风收到的外放），让频谱和舞蹈跟着音乐动。"),
+            h("div", null, "首次启动系统会弹「录制系统音频」「麦克风」两个授权框，请都点允许（授权对象是 DeepSeek Harness）。"),
+            h("div", { className: "wcds-status-row", style: { opacity: 0.95 } }, "当前原生采集：" + nativeStatusLabel(S.nativeStatus) + (nativeErr ? " — " + nativeErr : (S.nativeStatus === "running" ? " ✅" : "（就绪后会自动变成正常）"))),
+            h("div", { style: { opacity: 0.75 } }, "没弹窗或误点拒绝：系统设置 → 隐私与安全性 → 录屏与系统录音 / 麦克风 里重新勾选，然后重启 App。")
+          );
+        } else if (obStep === 1) {
+          obBody = h(React.Fragment, null,
+            h("div", null, "现在随便放一首歌（电脑外放或耳机都可以）。"),
+            h("div", { className: "wcds-status-row", style: { opacity: 0.95 } }, S.diag.musicActive ? "✅ 已检测到音乐，频谱和舞蹈会亮起/淡入。" : "⏳ 还没检测到音乐（活跃度 " + Number(S.diag.musicSmooth || 0).toFixed(2) + "）。"),
+            h("div", { style: { opacity: 0.75 } }, "检测不到？先确认音量正常；下一步可以换成麦克风，或在设置里调高「音源灵敏度」。")
+          );
+        } else {
+          obBody = h(React.Fragment, null,
+            h("div", null, "选择音源：电脑/耳机播放选「自动」或「系统输出」；手机外放选「麦克风」并把手机放在电脑旁 30–50cm。"),
+            h("div", { style: { display: "flex", gap: "8px" } },
+              ["auto", "system", "mic"].map(function (v) {
+                return h("button", {
+                  key: v, type: "button",
+                  className: "wcds-btn" + (S.desiredSource === v ? " wcds-btn-primary" : ""),
+                  onClick: function () { setNativeSource(v); bump(); }
+                }, (S.desiredSource === v ? "✓ " : "") + sourceLabel(v));
+              })
+            ),
+            h("div", { className: "wcds-status-row" }, "当前选用：" + sourceLabel(S.desiredSource) + " · 实际在用：" + sourceLabel(S.diag.source || S.nativeSrc))
+          );
+        }
+        onboarding = h("div", { className: "wcds-onboard-mask" },
+          h("div", { className: "wcds-onboard", role: "dialog", "aria-label": "首次使用引导" },
+            h("div", { className: "wcds-onboard-title" }, "欢迎使用 Wing Chun Dance Dynamic Skin"),
+            h("div", { className: "wcds-onboard-steps" }, "第 " + (obStep + 1) + " / 3 步 · " + ["权限与采集", "放歌测试", "音源选择"][obStep]),
+            h("div", { className: "wcds-onboard-body" }, obBody),
+            h("div", { className: "wcds-onboard-actions" },
+              obStep > 0 ? h("button", { className: "wcds-btn", type: "button", onClick: function () { S.onboardStep = obStep - 1; bump(); } }, "上一步") : null,
+              h("button", { className: "wcds-btn", type: "button", onClick: finishOnboarding }, "跳过"),
+              obStep < 2
+                ? h("button", { className: "wcds-btn wcds-btn-primary", type: "button", onClick: function () { S.onboardStep = obStep + 1; bump(); } }, "下一步")
+                : h("button", { className: "wcds-btn wcds-btn-primary", type: "button", onClick: finishOnboarding }, "开始使用")
+            )
+          )
+        );
+      }
       return h(React.Fragment, null,
+        onboarding,
         settingsPanel,
         h("div", { className: "wcds-controls" },
           h("button", {

@@ -1,7 +1,7 @@
 {
   "name": "wing-chun-dance-dynamic-skin",
-  "version": "0.4.0",
-  "description": "Wing Chun Dance Dynamic Skin — audio-reactive dynamic skin for DeepSeek Harness (dsh): full-screen spectrum + beat-aligned AI dance background, with built-in hiphop & ballet move libraries.",
+  "version": "0.5.0",
+  "description": "Wing Chun Dance Dynamic Skin — audio-reactive dynamic skin for DeepSeek Harness (dsh): full-screen spectrum + beat-aligned AI dance background, with built-in hiphop, ballet, K-pop, Voguing & Duo dance libraries. Native macOS audio capture (universal prebuilt helper, no Xcode CLT needed), auto BPM style picking, mic support for phone playback.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -10,7 +10,11 @@
     "dsh-plugin",
     "audio-visualizer",
     "spectrum",
-    "dynamic-skin"
+    "dynamic-skin",
+    "music-reactive",
+    "dance",
+    "kpop",
+    "voguing"
   ],
   "exports": {
     ".": "./lib/index.js",
@@ -31,7 +35,10 @@
     "lib/moves.json",
     "assets/dance/manifest.json",
     "assets/dance/*.mp4",
-    "native/macos/prebuilt/wcds-audio"
+    "native/macos/prebuilt/wcds-audio",
+    "LICENSE",
+    "CHANGELOG.md",
+    "assets/icon.svg"
   ],
   "dsh": {
     "bundle": {
@@ -44,5 +51,22 @@
       ],
       "platform": "web"
     }
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.4.0-rc.1"
+  },
+  "author": "zhengyu-wan",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin.git",
+    "directory": "plugin"
+  },
+  "homepage": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin#readme",
+  "bugs": {
+    "url": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin/issues"
   }
 }

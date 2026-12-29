@@ -57,6 +57,7 @@ function manifestPath(dir) { return path.join(dir, "dance.json"); }
 function readManifest(dir) {
   let m = {};
   try { m = JSON.parse(fs.readFileSync(manifestPath(dir), "utf8")); } catch {}
+  if (m.schemaVersion !== 1) m.schemaVersion = 1;
   if (!Array.isArray(m.dances)) m.dances = m.clips || [];
   if (!Array.isArray(m.songs)) m.songs = [];
   if (typeof m.default !== "string" || !m.default) m.default = "rotate";
