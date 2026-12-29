@@ -27,7 +27,7 @@ DeepSeek Harness（dsh）的音频响应动态皮肤插件：把电脑正在播�
 ### 装进 DeepSeek Harness 桌面端（推荐）
 
 ```bash
-git clone https://github.com/wanzehngyu/wing-chun-dance-dynamic-skin.git
+git clone https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin.git
 cd wing-chun-dance-dynamic-skin
 
 # 先打开一次 DeepSeek Harness 桌面端再完全退出（初始化 ~/.dsh/profiles/desktop）

@@ -268,7 +268,7 @@ DSH_CLI="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/d
 - 桌面端会自己起宿主进程（Electron main），helper 由它 `spawn`；TCC 弹窗归属 “DeepSeek Harness”（首次会弹“访问麦克风”；系统音频 tap 能直接用，Info.plist 里已有 `NSAudioCaptureUsageDescription`）。
 - 端口冲突提醒：`127.0.0.1:7891` 只能被一个桥占用。dsh web 和桌面端**不要同时开**（后开的那个会自动换到 7892…，但客户端写死 7891，会连到先开的那个）。
 
-GitHub: <https://github.com/wanzehngyu/wing-chun-dance-dynamic-skin>
+GitHub: <https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin>
 
 ## Stage 9：AI 双人舞视频（即梦 Seedance，`duo-hiphop` / `duo-ballet`）
 
