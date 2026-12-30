@@ -1,7 +1,7 @@
 {
   "name": "wing-chun-dance-dynamic-skin",
-  "version": "0.5.0",
-  "description": "Wing Chun Dance Dynamic Skin — audio-reactive dynamic skin for DeepSeek Harness (dsh): full-screen spectrum + beat-aligned AI dance background, with built-in hiphop, ballet, K-pop, Voguing & Duo dance libraries. Native macOS audio capture (universal prebuilt helper, no Xcode CLT needed), auto BPM style picking, mic support for phone playback.",
+  "version": "0.6.0",
+  "description": "Wing Chun Dance Dynamic Skin — audio-reactive dynamic skin for DeepSeek Harness (dsh): full-screen LED-dot spectrum with ridge line + beat-aligned AI dance background, with built-in hiphop, ballet, K-pop, Voguing & Duo dance libraries. Native audio capture on macOS 14.2+ and Windows 10/11 with prebuilt helpers, auto BPM style picking, mic support for phone playback.",
   "type": "module",
   "license": "MIT",
   "keywords": [
