@@ -915,15 +915,17 @@ window.__ModuleLoader__.load({
       if (target.contiguous) return;
       loadBackFor(seq, target);
     }
-    /** Stage 15：溶接（crossfade）——对调前后台指针，旧前台保持最后一帧在 ~240ms 内淡出、新前台淡入（两张画面互补，总不透明度≈恒定，不变亮也不出现空白）。 */
+    /** Stage 15 修订：换段用「预载好后直接切」——新视频已在目标单元起播，旧画面立刻隐藏并暂停。
+     *  不再做 240ms 双画面叠化，避免两个角色的动作同时叠在屏幕上形成重影（重影不是黑帧，直接切不会空白）。 */
     function crossSwap(nf) {
       var old = S.danceEl;
       if (!nf || nf === old) return;
-      if (S.danceFade && S.danceFade.from && S.danceFade.from !== old) { try { S.danceFade.from.style.opacity = "0"; } catch (e) {} }
+      if (S.danceFade && S.danceFade.from) { try { S.danceFade.from.style.opacity = "0"; } catch (e) {} }
+      S.danceFade = null;
+      try { old.style.opacity = "0"; } catch (e) {}
       try { old.pause(); } catch (e) {}
-      var now = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
-      S.danceFade = { from: old, t0: now, dur: 240 };
       S.danceEl = nf; S.danceElB = old;
+      try { nf.style.opacity = S.danceOpacity.toFixed(3); } catch (e) {}
     }
     /** 交换前后台：后台已就位在目标单元起点 → 起播后台、暂停前台、对调指针（零加载空档，溶接过渡）。 */
     function swapToBack(seq, k, flip, rate) {
@@ -1092,22 +1094,8 @@ window.__ModuleLoader__.load({
       var step = S._tickByTimer ? 0.35 : 0.12; // 后台定时器频率低，每 tick 多走一点，淡入淡出耗时仍≈0.5s
       S.danceOpacity += (dTarget - S.danceOpacity) * step;
       if (Math.abs(dTarget - S.danceOpacity) < 0.004) S.danceOpacity = dTarget;
-      // Stage 15 溶接：换片段后的 ~240ms 里，旧画面按 (1-k) 淡出、新画面按 k 淡入，两者之和 = S.danceOpacity（总不透明度恒定）
-      if (S.danceFade) {
-        var nowT = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
-        var kk = (nowT - S.danceFade.t0) / S.danceFade.dur;
-        if (kk < 0) kk = 0; if (kk > 1) kk = 1;
-        if (kk >= 1) {
-          try { S.danceFade.from.style.opacity = "0"; } catch (e) {}
-          S.danceFade = null;
-          v.style.opacity = S.danceOpacity.toFixed(3);
-        } else {
-          try { S.danceFade.from.style.opacity = (S.danceOpacity * (1 - kk)).toFixed(3); } catch (e) {}
-          v.style.opacity = (S.danceOpacity * kk).toFixed(3);
-        }
-      } else {
-        v.style.opacity = S.danceOpacity.toFixed(3);
-      }
+      // 只显示当前前台视频；换段时 crossSwap 会立即把旧视频隐藏暂停，不再叠化（避免双画面重影）
+      v.style.opacity = S.danceOpacity.toFixed(3);
       if (S.danceOpacity === 0 && !S.danceVisible && !v.paused) { try { v.pause(); } catch (e) {} }
       // 窗口在后台时 Chromium 可能把视频暂停；这里周期性把它拉起来（换源加载期间除外）
       var waitingLoad = !!(S.danceSeq && (S.danceSeq.pending || S.danceSeq.loading)) || !!(S.sectionPlay && S.sectionPlay.loading);
