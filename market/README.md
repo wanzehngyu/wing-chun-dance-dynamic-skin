@@ -1,6 +1,6 @@
 # 插件市场索引（DSH「自定义插件索引」）
 
-- `index.json`：插件市场索引（format 1），当前收录 `wing-chun-dance-dynamic-skin@0.5.0`，来源为 Git 仓库提交 `a8ef28d` 的 `plugin/` 目录。
+- `index.json`：插件市场索引（format 1），当前收录 `wing-chun-dance-dynamic-skin@0.6.0`，来源为 Git 仓库提交 `914754e` 的 `plugin/` 目录（含 macOS 与 Windows 原生采集支持）。
 - `icons/wcds.svg`：插件图标（相对 `index.json` 解析）。
 
 ## 怎么用

@@ -1,40 +1,94 @@
 {
   "format": 1,
-  "title": { "en": "Wing Chun Dance Dynamic Skin", "zh": "咏春舞动动态皮肤" },
-  "description": { "en": "Audio-reactive dynamic skin for DeepSeek Harness", "zh": "DeepSeek Harness 的音频响应动态皮肤插件" },
+  "title": {
+    "en": "Wing Chun Dance Dynamic Skin",
+    "zh": "咏春舞动动态皮肤"
+  },
+  "description": {
+    "en": "Audio-reactive dynamic skin for DeepSeek Harness",
+    "zh": "DeepSeek Harness 的音频响应动态皮肤插件"
+  },
   "metadata": {
-    "categories": { "appearance": { "title": { "en": "Appearance", "zh": "外观与主题" } } },
-    "labels": {
-      "music-reactive": { "title": { "en": "Music reactive", "zh": "音乐响应" } },
-      "visualizer": { "title": { "en": "Visualizer", "zh": "频谱可视化" } },
-      "dance": { "title": { "en": "Dance", "zh": "舞蹈背景" } }
+    "categories": {
+      "appearance": {
+        "title": {
+          "en": "Appearance",
+          "zh": "外观与主题"
+        }
+      }
     },
-    "sortKeys": { "github_stars": { "title": { "en": "GitHub stars", "zh": "GitHub Stars" }, "order": "desc" } }
+    "labels": {
+      "music-reactive": {
+        "title": {
+          "en": "Music reactive",
+          "zh": "音乐响应"
+        }
+      },
+      "visualizer": {
+        "title": {
+          "en": "Visualizer",
+          "zh": "频谱可视化"
+        }
+      },
+      "dance": {
+        "title": {
+          "en": "Dance",
+          "zh": "舞蹈背景"
+        }
+      }
+    },
+    "sortKeys": {
+      "github_stars": {
+        "title": {
+          "en": "GitHub stars",
+          "zh": "GitHub Stars"
+        },
+        "order": "desc"
+      }
+    }
   },
   "plugins": [
     {
       "name": "wing-chun-dance-dynamic-skin",
-      "title": { "en": "Wing Chun Dance Dynamic Skin", "zh": "咏春舞动动态皮肤" },
+      "title": {
+        "en": "Wing Chun Dance Dynamic Skin",
+        "zh": "咏春舞动动态皮肤"
+      },
       "description": {
-        "en": "Full-screen 64-band spectrum + low-opacity AI dance duo background synced to system audio or mic input. Auto BPM style picking (hiphop/ballet), K-pop, Voguing & Duo dance, 41 clips, native macOS capture with no Xcode CLT required.",
-        "zh": "全屏 64 段实时频谱 + 低透明度双人 AI 舞蹈背景，跟随系统输出或麦克风（手机外放）音乐；自动按 BPM 选街舞/芭蕾，另含 K-pop、Voguing、天下第一好共 41 段舞蹈；macOS 原生采集，无需 Xcode Command Line Tools。"
+        "en": "Full-screen 64-band LED-dot spectrum with mountain ridge line, particles + low-opacity AI dance duo background synced to system audio or mic input. Auto BPM style picking (hiphop/ballet), K-pop, Voguing & Duo dance, 41 clips, native audio capture on macOS 14.2+ and Windows 10/11 (prebuilt helpers, no build tools needed).",
+        "zh": "全屏 64 段彩色点阵 LED 频谱（山峰状折线 + 上升掉落粒子）+ 低透明度双人 AI 舞蹈背景，跟随系统输出或麦克风（手机外放）音乐；自动按 BPM 选街舞/芭蕾，另含 K-pop、Voguing、天下第一好共 41 段舞蹈；支持 macOS 14.2+ 与 Windows 10/11 原生采集（随包预编译组件，无需编译工具链）。"
       },
       "icon": "icons/wcds.svg",
       "author": "zhengyu-wan",
       "homepage": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin#readme",
-      "repository": { "url": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin", "directory": "plugin" },
-      "metadata": { "category": "appearance", "labels": ["music-reactive", "visualizer", "dance"], "sortKeys": { "github_stars": null } },
+      "repository": {
+        "url": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin",
+        "directory": "plugin"
+      },
+      "metadata": {
+        "category": "appearance",
+        "labels": [
+          "music-reactive",
+          "visualizer",
+          "dance"
+        ],
+        "sortKeys": {
+          "github_stars": null
+        }
+      },
       "versions": [
         {
-          "version": "0.5.0",
-          "publishTimestamp": 1798518680,
+          "version": "0.6.0",
+          "publishTimestamp": 1798614127,
           "source": {
             "type": "git",
             "url": "https://github.com/zhengyu-wan/wing-chun-dance-dynamic-skin",
-            "commit": "a8ef28d7999e7061b6f473543d963676279ea4d9",
+            "commit": "914754e652b0f2f41880bdc337e3f8de4114fbd2",
             "path": "plugin"
           },
-          "engines": { "dsh": ">=0.4.0-rc.1" }
+          "engines": {
+            "dsh": ">=0.4.0-rc.1"
+          }
         }
       ]
     }
