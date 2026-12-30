@@ -343,6 +343,7 @@ window.__ModuleLoader__.load({
               }
               if (j && typeof j.sensitivity === "number" && isFinite(j.sensitivity)) S.sensitivity = j.sensitivity;
               if (j && typeof j.musicSmooth === "number") S.diag.musicSmooth = j.musicSmooth;
+              if (j && typeof j.musicActive === "boolean") S.diag.musicActive = j.musicActive;
               if (j && j.tempo && j.tempo.bpm > 0) S.tempo = j.tempo;
               // Stage 20：页面刷新/重连时若宿主正处于「音乐静音 → 舞蹈定格」状态，先不显示，等 resume 再淡入
               S.dancePaused = !!(j && j.dance && j.dance.paused);
@@ -400,6 +401,7 @@ window.__ModuleLoader__.load({
             S.dancePendingSwitch = null;
             S.danceCurrent = d;
             S.dancePaused = !!d.paused; // Stage 20：停乐期间宿主换的舞段先记下，等 music 回来 resume 再显示
+            S.diag.musicActive = !d.paused; // 同步本地音乐状态，避免停乐时小人兜底闪出来
             if (d.songId && d.songId !== "manual") {
               setStatus("🎵 识别到《" + (d.songTitle || d.songId) + "》→ 背景舞步换成「" + (d.title || d.id) + "」");
             } else if (d.fallback && d.style) {
@@ -408,12 +410,14 @@ window.__ModuleLoader__.load({
           } else if (d.type === "pause") {
             // Stage 20：音乐暂停/静音 → 淡出并定格在当前帧（保留 danceCurrent 与编排进度），不再往下跳
             S.dancePaused = true;
+            S.diag.musicActive = false;
             hideDance();
             bump();
             return;
           } else if (d.type === "resume") {
             // 音乐回来：淡入。restart（暂停恢复/切歌，静音已构成新边界）→ 单片段回片头、多片段换新路线
             S.dancePaused = false;
+            S.diag.musicActive = true;
             if (!S.danceCurrent) return;
             if (d.restart) restartDanceNow(); else syncDance();
             bump();
@@ -425,6 +429,7 @@ window.__ModuleLoader__.load({
           } else if (d.type === "stop") {
             S.danceCurrent = null;
             S.dancePaused = false;
+            S.diag.musicActive = false; // 停乐（含长时间静音 clearDance）：视频和小人兜底都不显示，频谱保留在底部
             S.dancePendingSwitch = null; // Stage 21：彻底收掉时旧挂起项一并作废
           }
           syncDance();
@@ -1390,9 +1395,14 @@ window.__ModuleLoader__.load({
     function rigActive(now) {
       if (!S.rigOn || !S.skinOn) return false;
       if (S.cue) return false;
+      if (S.dancePaused) return false; // 音乐暂停/静音：小人（程序化骨骼舞）也一起暂时消失
       if (S.danceCurrent && S.danceCurrent.url) return false;  // 有视频舞段时让位给视频
       if (!S.moves) return false;
-      if (S.mode === "native") return !!(S.lastFrameAt && now - S.lastFrameAt < 1500);
+      if (S.mode === "native") {
+        // 只在宿主判定「正在播放音乐」时才启用小人兜底；停乐后频谱照常留在底部，但小人不再出现
+        if (!S.diag || !S.diag.musicActive) return false;
+        return !!(S.lastFrameAt && now - S.lastFrameAt < 1500);
+      }
       if (S.mode === "live") return !!(S.lastLoudAt && now - S.lastLoudAt < 1500);
       return false;
     }
