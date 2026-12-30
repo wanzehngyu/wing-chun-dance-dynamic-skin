@@ -1114,6 +1114,7 @@ window.__ModuleLoader__.load({
     function startDanceTicker() {
       if (S.danceTicker) return;
       S.danceTicker = setInterval(function () {
+        if (window.__WCDS_GEN__ !== S._gen) { clearInterval(S.danceTicker); S.danceTicker = 0; return; }
         // rAF 正常在跑时以 rAF 为准；只有 rAF 停摆（窗口被遮挡/后台）才由定时器接管
         if (Date.now() - S.lastPaintAt < 200) return;
         S._tickByTimer = true;
@@ -1674,6 +1675,7 @@ window.__ModuleLoader__.load({
 
     // ---------------- 绘制 ----------------
     function paint(now) {
+      if (window.__WCDS_GEN__ !== S._gen) { S.raf = 0; return; } // 旧实例退场
       S.raf = requestAnimationFrame(paint);
       drawFrame(now);
     }
@@ -1703,34 +1705,174 @@ window.__ModuleLoader__.load({
       } else if (S.mode === "live") liveBands(); else fakeBands(now);
 
       var dark = document.body.hasAttribute("data-ds-dark-theme") || document.documentElement.hasAttribute("data-ds-dark-theme");
-      var grad = ctx.createLinearGradient(0, H, 0, H * 0.34);
-      if (dark) {
-        grad.addColorStop(0, "rgba(34,211,238,0.90)");
-        grad.addColorStop(0.55, "rgba(99,102,241,0.80)");
-        grad.addColorStop(1, "rgba(217,70,239,0.70)");
-      } else {
-        grad.addColorStop(0, "rgba(14,165,233,0.55)");
-        grad.addColorStop(0.55, "rgba(79,70,229,0.42)");
-        grad.addColorStop(1, "rgba(192,38,211,0.36)");
-      }
-      ctx.fillStyle = grad;
-
-      var gap = Math.max(1.5, W * 0.0018);
+      // 彩色点阵 LED 频谱：64 段点阵柱 + 柱顶上方贯穿全屏的山峰状点阵折线 + 上升/掉落小方块粒子
+      // 高度压到屏幕底部约 28%（上限 300px），尽量不挡正文与输入框；停乐时自然衰减成底部很矮的底边
+      var maxH = Math.min(H * 0.28, 300);
+      var gap = Math.max(1.5, W * 0.0016);
       var bw = (W - gap * (BANDS + 1)) / BANDS;
-      var maxH = H * 0.62;
+      var cell = Math.max(4, Math.min(7, W * 0.0046)); // 点阵间距
+      var dot = cell * 0.62;
+      var rows = Math.max(4, Math.floor(maxH / cell));
+      var stepY = maxH / rows;
+      var stops = [
+        [255, 200, 74],  // 金
+        [255, 122, 72],  // 橙红
+        [255, 80, 158],  // 玫红
+        [210, 96, 255],  // 亮紫
+        [118, 130, 255], // 蓝紫
+        [58, 214, 240],  // 青
+        [86, 242, 166]   // 青绿
+      ];
+      function palAt(t) {
+        t = Math.max(0, Math.min(1, t)) * (stops.length - 1);
+        var a = Math.floor(t), b = Math.min(stops.length - 1, a + 1), f = t - a;
+        var A = stops[a], B = stops[b];
+        return [Math.round(A[0] + (B[0] - A[0]) * f), Math.round(A[1] + (B[1] - A[1]) * f), Math.round(A[2] + (B[2] - A[2]) * f)];
+      }
+      var baseA = dark ? 0.94 : 0.80;
+      // 底部彩色环境光
+      var glow = ctx.createLinearGradient(0, H - maxH, 0, H);
+      glow.addColorStop(0, "rgba(120,150,255,0)");
+      glow.addColorStop(0.55, "rgba(150,110,255," + (dark ? "0.07" : "0.04") + ")");
+      glow.addColorStop(1, "rgba(255,120,190," + (dark ? "0.14" : "0.08") + ")");
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, H - maxH, W, maxH);
+
+      var nowMs = Date.now();
+      var dt = Math.min(0.05, Math.max(0.001, (nowMs - (S._specAt || nowMs - 16)) / 1000));
+      S._specAt = nowMs;
+      if (!S._parts) S._parts = [];
+      if (!S._ridge) S._ridge = new Array(BANDS);
+      S._partAcc = (S._partAcc || 0) + dt;
+
       for (var i = 0; i < BANDS; i++) {
         var v = Math.max(0, Math.min(1, S.bands[i]));
-        var bh = Math.max(2, v * v * maxH + v * 6);
-        var x = gap + i * (bw + gap);
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(x, H - bh, bw, bh, Math.min(bw / 2, 4));
-        else ctx.rect(x, H - bh, bw, bh);
-        ctx.fill();
+        var amt = Math.pow(v, 1.5);
+        var hRows = Math.round(amt * rows);
+        if (hRows < 1 && v > 0.04) hRows = 1;
+        var x0 = gap + i * (bw + gap);
+        var c = palAt(i / (BANDS - 1));
+        var cols = Math.max(1, Math.floor(bw / cell));
+        var padX = (bw - cols * cell) / 2 + (cell - dot) / 2;
+        // 柱体：点阵小方块，底部更亮，顶部略透
+        for (var r = 0; r < hRows; r++) {
+          var fade = 0.58 + 0.42 * (r / Math.max(1, hRows - 1));
+          ctx.fillStyle = "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + (baseA * fade).toFixed(3) + ")";
+          var y = H - (r + 0.5) * stepY - (cell - dot) / 2;
+          for (var cc = 0; cc < cols; cc++) {
+            ctx.fillRect(x0 + padX + cc * cell, y, dot, dot);
+          }
+        }
       }
+
+      // 山峰状点阵折线：位于柱状图上方，用局部对比度拉出尖锐峰谷，再用密集小方点连成山脊线
+      var ridge = new Array(BANDS);
+      for (var m = 0; m < BANDS; m++) {
+        var rv = Math.max(0, Math.min(1, S.bands[m]));
+        var nbL = Math.max(0, Math.min(1, S.bands[Math.max(0, m - 1)] || 0));
+        var nbR = Math.max(0, Math.min(1, S.bands[Math.min(BANDS - 1, m + 1)] || 0));
+        var sharp = Math.max(0, rv - (nbL + nbR) * 0.36);
+        var targetR = Math.max(0.05, Math.min(1, 0.10 + 0.62 * Math.pow(rv, 0.9) + 0.72 * sharp));
+        var prevR = S._ridge[m] === undefined ? 0.2 : S._ridge[m];
+        S._ridge[m] = prevR + (targetR - prevR) * 0.55;
+        ridge[m] = S._ridge[m];
+      }
+      function ridgeX(idx) { return gap + idx * (bw + gap) + bw / 2; }
+      function ridgeY(idx) { return H - maxH * (0.54 + 0.43 * ridge[idx]); }
+      var lineDot = Math.max(2.2, dot * 0.56);
+      var lineA = dark ? 0.92 : 0.72;
+      for (var li = 0; li < BANDS - 1; li++) {
+        var lx1 = ridgeX(li), ly1 = ridgeY(li), lx2 = ridgeX(li + 1), ly2 = ridgeY(li + 1);
+        var segLen = Math.hypot(lx2 - lx1, ly2 - ly1);
+        var segSteps = Math.max(1, Math.round(segLen / (lineDot * 1.45)));
+        for (var ss = 0; ss < segSteps; ss++) {
+          var tt = ss / segSteps;
+          var px = lx1 + (lx2 - lx1) * tt - lineDot / 2;
+          var py = ly1 + (ly2 - ly1) * tt - lineDot / 2;
+          var pc = palAt((li + tt) / (BANDS - 1));
+          // 柔光底 + 近白色亮点，形成参考视频里粉白/青白相间的 LED 山脊
+          ctx.fillStyle = "rgba(" + pc[0] + "," + pc[1] + "," + pc[2] + ",0.22)";
+          ctx.fillRect(px - lineDot * 0.55, py - lineDot * 0.55, lineDot * 2.1, lineDot * 2.1);
+          ctx.fillStyle = "rgba(" + Math.round(pc[0] * 0.35 + 170) + "," + Math.round(pc[1] * 0.35 + 170) + "," + Math.round(pc[2] * 0.35 + 170) + "," + lineA + ")";
+          ctx.fillRect(px, py, lineDot, lineDot);
+        }
+      }
+      // 山峰尖顶再点亮一颗白点
+      for (var pi = 1; pi < BANDS - 1; pi++) {
+        if (ridge[pi] > ridge[pi - 1] + 0.015 && ridge[pi] >= ridge[pi + 1] + 0.015 && ridge[pi] > 0.34) {
+          var hd = lineDot * 1.55;
+          ctx.fillStyle = "rgba(255,255,255," + (dark ? 0.92 : 0.7) + ")";
+          ctx.fillRect(ridgeX(pi) - hd / 2, ridgeY(pi) - hd / 2, hd, hd);
+        }
+      }
+
+      // 小方块粒子：从频段顶部喷出，先上升后被重力拉回掉落；也有一部分从高频区直接下落
+      for (var sp = S._parts.length - 1; sp >= 0; sp--) {
+        var p = S._parts[sp];
+        p.life -= dt;
+        if (p.life <= 0) { S._parts.splice(sp, 1); continue; }
+        p.vy += p.g * dt;
+        p.y += p.vy * dt;
+        p.x += p.vx * dt + Math.sin((p.life + p.phase) * 5.2) * p.sway * dt;
+        if (p.y > H - 1) { p.y = H - 1; p.vy = -p.vy * 0.25; p.vx *= 0.6; }
+        var al = Math.min(1, p.life / 0.5) * (dark ? 0.95 : 0.82);
+        ctx.fillStyle = "rgba(" + p.c[0] + "," + p.c[1] + "," + p.c[2] + "," + al.toFixed(3) + ")";
+        var sz = p.sz;
+        ctx.fillRect(p.x, p.y, sz, sz);
+        if (dark) {
+          ctx.fillStyle = "rgba(255,255,255," + (al * 0.62).toFixed(3) + ")";
+          ctx.fillRect(p.x + sz * 0.28, p.y + sz * 0.28, sz * 0.36, sz * 0.36);
+        }
+      }
+      while (S._partAcc > 0.022 && S._parts.length < 140) {
+        S._partAcc -= 0.022;
+        var bi = Math.floor(Math.random() * BANDS);
+        var bv = Math.max(0, Math.min(1, S.bands[bi]));
+        if (bv < 0.16) continue;
+        var bx = gap + bi * (bw + gap) + Math.random() * bw;
+        var bc = palAt(bi / (BANDS - 1));
+        var topY = H - Math.pow(bv, 1.5) * maxH;
+        var up = Math.random() < 0.62;
+        S._parts.push({
+          // 起点抬到柱顶上方，避免粒子被密集点阵吃掉；下落的粒子从频谱区上半部散落
+          x: bx,
+          y: up ? topY - Math.random() * maxH * 0.10 : H - maxH * (0.50 + Math.random() * 0.55),
+          vx: (Math.random() - 0.5) * 18,
+          vy: up ? -(52 + Math.random() * 88) : (22 + Math.random() * 46),
+          g: 66 + Math.random() * 46,
+          sway: 4 + Math.random() * 10,
+          life: 1.15 + Math.random() * 0.95,
+          phase: Math.random() * 6.28,
+          c: bc,
+          sz: dot * (0.65 + Math.random() * 1.05)
+        });
+      }
+      if (S._partAcc > 0.5) S._partAcc = 0.5;
     }
 
     // ---------------- DOM 挂载 ----------------
     function mount() {
+      // 单实例保护：宿主热重载/重复注入 client.js 时，先停掉上一实例的 rAF、定时器和事件流，
+      // 再清掉它留下的 canvas / video 节点，避免新旧两套皮肤叠在一起出现重影。
+      var myGen = ((window.__WCDS_GEN__ || 0) + 1) >>> 0;
+      window.__WCDS_GEN__ = myGen;
+      S._gen = myGen;
+      var prevState = window.__WCDS__;
+      if (prevState && prevState !== S) {
+        try { if (prevState.raf) cancelAnimationFrame(prevState.raf); } catch (e) {}
+        try { if (prevState.danceTicker) clearInterval(prevState.danceTicker); } catch (e) {}
+        try { if (prevState.statusTimer) clearTimeout(prevState.statusTimer); } catch (e) {}
+        try { if (prevState.es) prevState.es.close(); } catch (e) {}
+        try { if (prevState.video) prevState.video.pause(); } catch (e) {}
+        try { if (prevState.danceEl) prevState.danceEl.pause(); } catch (e) {}
+        try { if (prevState.danceElB) prevState.danceElB.pause(); } catch (e) {}
+      }
+      ["wcds-canvas", "wcds-video", "wcds-dance", "wcds-dance-b", "wcds-dancer"].forEach(function (id) {
+        var els = document.querySelectorAll("#" + id);
+        for (var i = 0; i < els.length; i++) { try { els[i].remove(); } catch (e) {} }
+      });
+      var oldStyles = document.querySelectorAll("#" + STYLE_ID);
+      for (var si = 0; si < oldStyles.length; si++) { try { oldStyles[si].remove(); } catch (e) {} }
       if (!document.getElementById(STYLE_ID)) {
         var st = document.createElement("style");
         st.id = STYLE_ID;
@@ -1757,6 +1899,7 @@ window.__ModuleLoader__.load({
     }
 
     function unmount() {
+      if (S._gen && window.__WCDS_GEN__ !== S._gen) return; // 已被新实例接管，不要拆新实例的 DOM
       stopDanceTicker();
       if (S.raf) { cancelAnimationFrame(S.raf); S.raf = 0; }
       stopNative();
@@ -1776,6 +1919,10 @@ window.__ModuleLoader__.load({
       S.ctx2d = null;
       var st = document.getElementById(STYLE_ID);
       if (st) st.remove();
+      ["wcds-canvas", "wcds-video", "wcds-dance", "wcds-dance-b", "wcds-dancer"].forEach(function (id) {
+        var els = document.querySelectorAll("#" + id);
+        for (var i = 0; i < els.length; i++) { try { els[i].remove(); } catch (e) {} }
+      });
       document.body.classList.remove(BODY_CLASS);
       S.listeners = [];
     }
